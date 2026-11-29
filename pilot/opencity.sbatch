@@ -10,6 +10,8 @@
 #   SHARE     the share of the training split (default 1);  SHARES  a space list that replaces SHARE, in the given order;
 #   DAYS      the first days of the series (default all);
 #   MAX_EPOCHS;  BATCH_SIZE (default 64);  OUT_SUB (default fit)
+#   EXPERIMENT  the folder under results/ that holds the root of each city (default opencity); a run on another cluster
+#             than the stored root goes to a root of its own
 # The upstream tree is $NAS_ROOT/OpenCity (pilot/opencity_setup.sh).  A finished run is skipped.  The job ends with status 1
 # when a fit of a city fails; the other cities still run.
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
@@ -27,7 +29,7 @@ fit() {   # fit <init> <forms...>
 }
 failed=0
 for D in ${DATASETS:-$DATASET}; do
-  R="$REPO/results/opencity/${D}_in1day_out1day"; mkdir -p "$R"
+  R="$REPO/results/${EXPERIMENT:-opencity}/${D}_in1day_out1day"; mkdir -p "$R"
   echo "city $D ($(( $(date +%s) - t0 )) s)"
   forms="${FORMS-H0}"
   for G in ${SHARES:-${SHARE:-1}}; do
