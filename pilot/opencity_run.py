@@ -20,6 +20,7 @@ Forms:
   H6  every weight trains (full fine-tuning), early stop within 100 epochs
   H7  H6 with a learning rate of 0.0001
   H8  no fit (zero-shot)
+  H9  H1 with dropout off in the frozen part (the error of a head fit on stored features of the frozen model)
 --init random leaves the released weights out (the same architecture from a random start; use it with H6).
 --share is the share of the training split, taken from its start.  --days cuts the series to its first days before the split.
 
@@ -36,7 +37,7 @@ import numpy as np
 CITIES = {"cd_didi": ("CD_DIDI", 10, 1, [4]), "sz_didi": ("SZ_DIDI", 10, 1, [4]),
           "sd": ("sd", 5, 5, None), "ca_d6": ("ca_d6", 5, 5, None), "ca_d10": ("ca_d10", 5, 5, None)}   # LargeST: pilot.opencity_data
 SIZES = {"mini": (128, 3, "OpenCity-mini.pth"), "base": (256, 3, "OpenCity-base.pth"), "plus": (512, 6, "OpenCity-plus.pth")}
-FORMS = ("H0", "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8")
+FORMS = ("H0", "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9")
 MASK = 0.001                                         # mape_thresh of conf/general_conf/pretrain.conf: the loss leaves targets <= MASK out
 
 
@@ -97,13 +98,15 @@ def evaluate(model, loader, name, device):
     M = UP.metrics
     model.eval()
     mae = mse = mape = count = mape_count = 0
+    batches = []                                 # the MAE of each batch in the order of time (the loader does not shuffle)
     with torch.no_grad():
         for x, y in loader:
             x, y = x.squeeze(0).to(device), y.squeeze(0).to(device)
             out, lbl = model(x, y, name), y[..., :1]
             a, n = M.MAE_torch(out, lbl, 0.0); s, _ = M.MSE_torch(out, lbl, 0.0); p, pn = M.MAPE_torch(out, lbl, MASK)
+            batches.append(round(a.item(), 5))
             mae += a.item() * n; mse += s.item() * n; mape += p.item() * pn; count += n; mape_count += pn
-    return {"mae": mae / count, "rmse": (mse / count) ** 0.5, "mape": mape / mape_count, "targets": count}
+    return {"mae": mae / count, "rmse": (mse / count) ** 0.5, "mape": mape / mape_count, "targets": count, "batch_mae": batches}
 
 
 def run_one(up, city, size, form, init, share, days, seed, max_epochs, batch_size, out_file, check=False):
@@ -135,6 +138,7 @@ def run_one(up, city, size, form, init, share, days, seed, max_epochs, batch_siz
     set_trained(model, form)
     n_all = sum(p.numel() for p in model.parameters()); n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     epochs = max_epochs if max_epochs is not None else (3 if form in ("H0", "H2") else 100)
+    frozen_eval = form in ("H2", "H9")           # dropout off in the frozen part: its output for an input is then fixed
     if check:                                    # one batch forward and one update; nothing is written
         x, y = (t.squeeze(0).to(device) for t in next(iter(train_loader)))
         opt = torch.optim.Adam(params=model.parameters(), lr=0.001)
@@ -154,7 +158,7 @@ def run_one(up, city, size, form, init, share, days, seed, max_epochs, batch_siz
         best, bad, best_state, curve, t_train, t_val = float("inf"), 0, None, [], 0.0, 0.0
         for epoch in range(epochs):                  # BasicTrainer.multi_train
             sync(); t1 = time.time()
-            model.eval() if form == "H2" else model.train()
+            model.eval() if frozen_eval else model.train()
             total = 0.0
             for x, y in train_loader:
                 x, y = x.squeeze(0).to(device), y.squeeze(0).to(device)
