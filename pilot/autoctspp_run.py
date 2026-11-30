@@ -19,7 +19,7 @@ An entry can also be an architecture of the search space that reads the clock: {
 The released network is built unchanged but for its input layer (pilot.hand_models.ClockStart).  Its id is <14 digits>_clock_<mode>.
 --dataset names a row of DATASETS: the flags of the released script, the file of the adjacency matrix, and the clock.  The clock
 is the index of the file (h5), or the day of the week of the first row and a step for a file with no time column (the first row
-is then at 00:00 and the rows are taken as regular).
+is then at 00:00, or at the step first_step, and the rows are taken as regular; week_days 5 is a file that holds weekdays only).
 """
 import argparse, contextlib, inspect, io, json, os, random, re, sys, textwrap, time
 from pathlib import Path
@@ -35,6 +35,13 @@ DATASETS = {
     "sztaxi": {"flags": ["--dataset", "sz_taxi/sz_speed", "--datatype", "csv", "--in_dim", "1", "--num_nodes", "156",
                          "--ratio", "0.7", "0.1", "0.2"],
                "adj": "../data/sz_taxi/sz_adj.csv", "clock": {"first_day": 3, "step_seconds": 900}},
+    # STGCN (Yu et al. 2018): speed of 228 stations of PeMS district 7, 44 weekdays in a row in steps of 5 minutes; the file has no
+    # weekend.  The first day is a Tuesday (day 20 is a holiday and is a Monday by this count).  The data file of the setup script
+    # starts at the second row of the public file (12,671 rows, the count of the AutoCTS++ paper), so its first step is 00:05.
+    "pemsd7m": {"flags": ["--dataset", "PEMSD7M/PEMSD7M", "--datatype", "npz", "--in_dim", "1", "--num_nodes", "228",
+                          "--ratio", "0.6", "0.2", "0.2"],
+                "adj": "../data/PEMSD7M/adj.npz",
+                "clock": {"first_day": 1, "step_seconds": 300, "first_step": 1, "week_days": 5}},
 }
 
 
@@ -60,9 +67,10 @@ def read_clock(spec, path):
     """(step of the day, day of the week, steps in a day) for each row of the data file."""
     import pandas as pd
     if spec != "index":
-        step, rows = spec["step_seconds"], np.arange(len(pd.read_csv(path)))
+        count = len(np.load(path)["data"]) if path.endswith(".npz") else len(pd.read_csv(path))
+        step, rows = spec["step_seconds"], spec.get("first_step", 0) + np.arange(count)
         assert 86400 % step == 0, f"a step of {step} s does not divide the day"
-        return rows % (86400 // step), (spec["first_day"] + rows // (86400 // step)) % 7, 86400 // step
+        return rows % (86400 // step), (spec["first_day"] + rows // (86400 // step)) % spec.get("week_days", 7), 86400 // step
     idx = pd.read_hdf(path).index
     step = int((idx[1] - idx[0]).total_seconds())
     assert 86400 % step == 0 and step % 60 == 0, f"a step of {step} s does not divide the day"
@@ -254,6 +262,8 @@ def main():
     data_path = os.path.join("../data", g.dataset + "." + g.datatype)
     if ds["adj"].endswith(".pkl"):
         adj_mx = gs.load_adj(ds["adj"])[2]
+    elif ds["adj"].endswith(".npz"):             # the statement of the released main() for PEMSD7M
+        adj_mx = gs.load_PEMSD7_adj(ds["adj"])
     else:                                        # the statement of the released main() for a csv dataset
         import pandas as pd
         adj_mx = pd.read_csv(ds["adj"], header=None).values.astype(np.float32)

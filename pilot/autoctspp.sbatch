@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AutoCTS++ with its released code at DATASET (pemsbay, sztaxi; Survey/experiments/autoctspp-plan.md, inputbudget-plan.md).  STEPS is a space list:
+# AutoCTS++ with its released code at DATASET (pemsbay, sztaxi, pemsd7m; Survey/experiments/autoctspp-plan.md, inputbudget-plan.md).  STEPS is a space list:
 #   feature   the task embedding of the released script (TS2Vec, 20 epochs, 100 samples), timed; its encode step holds the
 #             embedding of every sensor and step in memory (325 sensors: above 32 GB), so submit with MEM=96G
 #   search    the released zero-shot search with the released comparator (SAMPLE_SCALE candidates, default 300000), timed;
@@ -14,6 +14,7 @@ REPO="$PWD"; UP="$NAS_ROOT/AutoCTS_plusplus"; P="${SEQ_LEN:-12}"; R="$REPO/resul
 case "${DATASET:-pemsbay}" in          # the name of the dataset in the released tree, the loader of the task embedding, the split
   pemsbay) UPDS=PEMS-BAY/pems-bay; LOADER=h5;  RATIO="0.7 0.1 0.2" ;;
   sztaxi)  UPDS=sz_taxi/sz_speed;  LOADER=csv; RATIO="0.7 0.1 0.2" ;;
+  pemsd7m) UPDS=PEMSD7M/PEMSD7M;   LOADER=PEMS; RATIO="0.6 0.2 0.2" ;;     # the PEMS loader of the release splits 6:2:2
   *) echo "unknown dataset $DATASET"; exit 1 ;;
 esac
 mkdir -p "$R"
