@@ -59,9 +59,9 @@ class STID(nn.Module):
     """Shao et al. 2022.  Three channels per step (value, time of day, day of week) flattened per node, plus a node embedding and
     the embeddings of the last time of day and day of week; three residual MLP layers; one linear regression to the horizon."""
 
-    def __init__(self, num_nodes, horizon, clock, node_dim=32, embed_dim=32, temp_dim=32, num_layer=3, dropout=0.15):
+    def __init__(self, num_nodes, horizon, clock, node_dim=32, embed_dim=32, temp_dim=32, num_layer=3, dropout=0.15, n_tod=None):
         super().__init__()
-        self.clock, self.n_tod = clock, N_TOD[clock]
+        self.clock, self.n_tod = clock, n_tod or N_TOD[clock]
         self.node_emb = nn.Parameter(torch.empty(num_nodes, node_dim)); nn.init.xavier_uniform_(self.node_emb)
         self.tod_emb = nn.Parameter(torch.empty(self.n_tod, temp_dim)); nn.init.xavier_uniform_(self.tod_emb)
         self.dow_emb = nn.Parameter(torch.empty(7, temp_dim)); nn.init.xavier_uniform_(self.dow_emb)
@@ -99,9 +99,9 @@ class STAEformer(nn.Module):
     """Liu et al. 2023.  A linear input embedding with the embeddings of the time of day and the day of week and an adaptive
     embedding per (step, node); three attention layers along time, three along the nodes; one linear regression to the horizon."""
 
-    def __init__(self, num_nodes, horizon, clock, in_dim=24, tod_dim=24, dow_dim=24, adp_dim=80, ff=256, heads=4, num_layers=3, dropout=0.1):
+    def __init__(self, num_nodes, horizon, clock, in_dim=24, tod_dim=24, dow_dim=24, adp_dim=80, ff=256, heads=4, num_layers=3, dropout=0.1, n_tod=None):
         super().__init__()
-        self.clock, self.n_tod = clock, N_TOD[clock]
+        self.clock, self.n_tod = clock, n_tod or N_TOD[clock]
         self.input_proj = nn.Linear(3, in_dim)
         self.tod_emb, self.dow_emb = nn.Embedding(self.n_tod, tod_dim), nn.Embedding(7, dow_dim)
         self.adaptive = nn.Parameter(torch.empty(IN_STEPS, num_nodes, adp_dim)); nn.init.xavier_uniform_(self.adaptive)
@@ -161,11 +161,11 @@ class HandNet(nn.Module):
 class ReleaseNet(nn.Module):
     """A hand model behind the interface of the AutoCTS++ network (pilot.autoctspp_run): the input is [B, C, N, T] with the scaled
     value in channel 0 and, for the clock "index", the step of the day and the day of the week in channels 1 and 2; the output is
-    [B, H, N, 1] in the scaled unit.  The clock "none" reads channel 0 only."""
+    [B, H, N, 1] in the scaled unit.  The clock "none" reads channel 0 only.  n_tod is the count of steps in a day (288 at 5 minutes)."""
 
-    def __init__(self, name: str, clock: str, num_nodes: int, horizon: int):
+    def __init__(self, name: str, clock: str, num_nodes: int, horizon: int, n_tod: int = 288):
         super().__init__()
-        self.body = {"stid": STID, "staeformer": STAEformer}[name](num_nodes, horizon, clock)
+        self.body = {"stid": STID, "staeformer": STAEformer}[name](num_nodes, horizon, clock, n_tod=n_tod if clock == "index" else None)
 
     def forward(self, x):
         values = x[:, 0].transpose(1, 2)                                                     # [B, T, N]
@@ -175,17 +175,17 @@ class ReleaseNet(nn.Module):
 
 class ClockStart(nn.Module):
     """The input layer of the AutoCTS++ network with the clock (pilot.autoctspp_run).  The input is [B, 3, N, T]: the scaled value,
-    the step of the day (0..287) and the day of the week (0..6).  The output is that of the released input layer, [B, D, N, T].
+    the step of the day (0..n_tod-1; 288 steps at 5 minutes) and the day of the week (0..6).  The output is that of the released input layer, [B, D, N, T].
       channels: the released layer reads three channels, the two clock channels as fractions of their range;
       embed:    the released layer reads the value, and one embedding of the step of the day and one of the day of the week are added."""
 
-    def __init__(self, start: nn.Module, mode: str, hid_dim: int):
+    def __init__(self, start: nn.Module, mode: str, hid_dim: int, n_tod: int = 288):
         super().__init__()
         assert mode in ("channels", "embed"), mode
         self.start, self.mode = start, mode
-        self.register_buffer("scale", torch.tensor([1.0, 1 / 288, 1 / 7]).view(1, 3, 1, 1))
+        self.register_buffer("scale", torch.tensor([1.0, 1 / n_tod, 1 / 7]).view(1, 3, 1, 1))
         if mode == "embed":
-            self.tod, self.dow = nn.Embedding(288, hid_dim), nn.Embedding(7, hid_dim)
+            self.tod, self.dow = nn.Embedding(n_tod, hid_dim), nn.Embedding(7, hid_dim)
             nn.init.xavier_uniform_(self.tod.weight); nn.init.xavier_uniform_(self.dow.weight)
 
     def forward(self, x):

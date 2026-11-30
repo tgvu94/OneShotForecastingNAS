@@ -17,14 +17,25 @@ loss, the optimiser, the schedule and the metrics are the same.  With the clock 
 of the day and the day of the week of the file index; the released loader gives the value only.  Its id is <model>_<clock>.
 An entry can also be an architecture of the search space that reads the clock: {"arch": [7 pairs], "clock": "channels" | "embed"}.
 The released network is built unchanged but for its input layer (pilot.hand_models.ClockStart).  Its id is <14 digits>_clock_<mode>.
+--dataset names a row of DATASETS: the flags of the released script, the file of the adjacency matrix, and the clock.  The clock
+is the index of the file (h5), or the day of the week of the first row and a step for a file with no time column (the first row
+is then at 00:00 and the rows are taken as regular).
 """
 import argparse, contextlib, inspect, io, json, os, random, re, sys, textwrap, time
 from pathlib import Path
 
 import numpy as np
 
-DATASET_FLAGS = {"pemsbay": ["--dataset", "PEMS-BAY/pems-bay", "--datatype", "h5", "--in_dim", "1", "--num_nodes", "325",
-                             "--ratio", "0.7", "0.1", "0.2"]}
+DATASETS = {
+    "pemsbay": {"flags": ["--dataset", "PEMS-BAY/pems-bay", "--datatype", "h5", "--in_dim", "1", "--num_nodes", "325",
+                          "--ratio", "0.7", "0.1", "0.2"],
+                "adj": "../data/PEMS-BAY/adj_mx_bay.pkl", "clock": "index"},
+    # T-GCN (Zhao et al. 2020): taxi speed of 156 roads of Luohu, Shenzhen, one month in steps of 15 minutes; the first row is a
+    # Thursday at 00:00 (day 3 of the week; the weekends of this start have no evening dip of the speed, the other six starts do)
+    "sztaxi": {"flags": ["--dataset", "sz_taxi/sz_speed", "--datatype", "csv", "--in_dim", "1", "--num_nodes", "156",
+                         "--ratio", "0.7", "0.1", "0.2"],
+               "adj": "../data/sz_taxi/sz_adj.csv", "clock": {"first_day": 3, "step_seconds": 900}},
+}
 
 
 def arch_id(arch):
@@ -40,18 +51,28 @@ def load_upstream(up, dataset, seq_len):
     up = Path(up).resolve()
     os.chdir(up / "scripts")
     sys.path[:0] = [str(up), str(up / "exps")]
-    sys.argv = ["generate_seeds.py", *DATASET_FLAGS[dataset], "--seq_len", str(seq_len), "--mode", "train"]
+    sys.argv = ["generate_seeds.py", *DATASETS[dataset]["flags"], "--seq_len", str(seq_len), "--mode", "train"]
     import generate_seeds as gs
     return gs
 
 
-def with_clock(loader, h5_path, ratio, seq_len, batch, eval_batch, utils):
-    """The released loader with two more input channels: the step of the day (0..287) and the day of the week (0..6) of each step."""
+def read_clock(spec, path):
+    """(step of the day, day of the week, steps in a day) for each row of the data file."""
     import pandas as pd
-    idx = pd.read_hdf(h5_path).index
-    assert (idx[1] - idx[0]).total_seconds() == 300, "the clock of the hand models counts steps of 5 minutes"
-    tod, dow = ((idx.hour * 60 + idx.minute) // 5).to_numpy(), idx.dayofweek.to_numpy()
-    n = len(idx)
+    if spec != "index":
+        step, rows = spec["step_seconds"], np.arange(len(pd.read_csv(path)))
+        assert 86400 % step == 0, f"a step of {step} s does not divide the day"
+        return rows % (86400 // step), (spec["first_day"] + rows // (86400 // step)) % 7, 86400 // step
+    idx = pd.read_hdf(path).index
+    step = int((idx[1] - idx[0]).total_seconds())
+    assert 86400 % step == 0 and step % 60 == 0, f"a step of {step} s does not divide the day"
+    return ((idx.hour * 3600 + idx.minute * 60) // step).to_numpy(), idx.dayofweek.to_numpy(), 86400 // step
+
+
+def with_clock(loader, clock, ratio, seq_len, batch, eval_batch, utils):
+    """The released loader with two more input channels: the step of the day and the day of the week (0..6) of each step."""
+    tod, dow, _ = clock
+    n = len(tod)
     l1, l2 = int(n * ratio[0]), int(n * (ratio[0] + ratio[1]))
     out = dict(loader)
     for key, a, b in (("train", 0, l1), ("val", l1, l2), ("test", l2, n)):
@@ -67,8 +88,8 @@ def with_clock(loader, h5_path, ratio, seq_len, batch, eval_batch, utils):
     return out
 
 
-def hand_network(gs):
-    """gs.Network also builds a hand model when the architecture is a hand-model record."""
+def hand_network(gs, n_tod):
+    """gs.Network also builds a hand model when the architecture is a hand-model record.  n_tod: the steps in a day."""
     released = gs.Network
 
     def network(adj_mx, scaler, args, arch):
@@ -78,11 +99,11 @@ def hand_network(gs):
             args_clock = copy.copy(args)
             args_clock.in_dim = 3 if arch["clock"] == "channels" else 1
             net = released(adj_mx, scaler, args_clock, arch["arch"])
-            net.start_linear = ClockStart(net.start_linear, arch["clock"], args.hid_dim)
+            net.start_linear = ClockStart(net.start_linear, arch["clock"], args.hid_dim, n_tod)
             return net
         if isinstance(arch, dict):
             from pilot.hand_models import ReleaseNet
-            return ReleaseNet(arch["hand_model"], arch["clock"], args.num_nodes, args.output_len)
+            return ReleaseNet(arch["hand_model"], arch["clock"], args.num_nodes, args.output_len, n_tod)
         return released(adj_mx, scaler, args, arch)
     gs.Network = network
 
@@ -229,14 +250,22 @@ def main():
         runs = runs[:a.limit]
     g = gs.args
     g.epochs = a.epochs
-    adj_mx = gs.load_adj("../data/PEMS-BAY/adj_mx_bay.pkl")[2]
+    ds = DATASETS[a.dataset]
+    data_path = os.path.join("../data", g.dataset + "." + g.datatype)
+    if ds["adj"].endswith(".pkl"):
+        adj_mx = gs.load_adj(ds["adj"])[2]
+    else:                                        # the statement of the released main() for a csv dataset
+        import pandas as pd
+        adj_mx = pd.read_csv(ds["adj"], header=None).values.astype(np.float32)
+    assert adj_mx.shape == (g.num_nodes, g.num_nodes), adj_mx.shape
+    clock = read_clock(ds["clock"], data_path)
     t0 = time.time()
-    loader = gs.generate_data(os.path.join("../data", g.dataset + ".h5"), g.task, g.seq_len, g.output_len, g.in_dim, g.datatype,
+    loader = gs.generate_data(data_path, g.task, g.seq_len, g.output_len, g.in_dim, g.datatype,
                               g.batch_size, a.eval_batch, g.ratio)
     print(f"data {time.time() - t0:.0f} s; train {loader['x_train'].shape} val {loader['x_val'].shape} test {loader['x_test'].shape}; "
           f"gpu {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none'}", flush=True)
     train = resumable(gs)
-    hand_network(gs)
+    hand_network(gs, clock[2])
     clock_loader = None
     end = os.environ.get("SLURM_JOB_END_TIME")
     deadline = float(end) if end else time.time() + a.wall_hours * 3600
@@ -255,7 +284,7 @@ def main():
         run_loader = loader
         if isinstance(arch, dict) and arch["clock"] != "none":
             if clock_loader is None:
-                clock_loader = with_clock(loader, os.path.join("../data", g.dataset + ".h5"), g.ratio, g.seq_len, g.batch_size, a.eval_batch, utils)
+                clock_loader = with_clock(loader, clock, g.ratio, g.seq_len, g.batch_size, a.eval_batch, utils)
             run_loader = clock_loader
         hook = Hook(d / "ckpt.pt", a.epochs, deadline, a.pause_after, buf, f"{arch_id(arch)} seed {seed}", a.stop_epoch)
         try:
