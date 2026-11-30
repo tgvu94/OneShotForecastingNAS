@@ -7,6 +7,8 @@
 #             A run that does not end inside the job stops after an epoch with a checkpoint; the same command continues it.
 #             PAUSE_AFTER=n stops after n new epochs and REPEAT=m calls the runner m times (a check of the resume).
 #             STOP_EPOCH=n ends each run after n epochs of the EPOCHS schedule and keeps its checkpoint (a short label).
+#             NULLS is a space list of pairs train:test (0 or nan; released 0:0): nan counts a target of 0 in the loss and the validation
+#             metrics (train) or in the test metrics (test); a pair that is not 0:0 writes to its own output folder.
 #   train     pilot.autoctspp_run train on ARCHS (default: searched.npy) with SEEDS, EPOCHS, EVAL_BATCH, SHARD, LIMIT, OUT_SUB
 # The upstream tree is $NAS_ROOT/AutoCTS_plusplus (pilot/autoctspp_setup.sh).  A finished run is skipped.
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
@@ -28,11 +30,12 @@ for step in ${STEPS:-train}; do
              cp "$UP/task_feature/$UPDS/${P}_ts2vec_task_feature.npy" "$R/task_feature.npy" || { echo "step $step failed; the later steps do not run"; break; } ;;
     search)  (cd "$UP/scripts" && python -u -m pilot.autoctspp_upstream ../exps/random_search.py --dataset "$UPDS" --mode search --exp_id 0 --sample_scale "${SAMPLE_SCALE:-300000}" --seq_len "$P" 2>&1 | tee "$R/log_search.txt" | grep -E "pred time|^\[\[|Error|Traceback" | tail -5)
              cp "$UP/results/searched_archs/$UPDS/${P}_param_0.npy" "$R/searched.npy" || { echo "step $step failed; the later steps do not run"; break; } ;;
-    train)   for rep in $(seq "${REPEAT:-1}"); do for eb in ${EVAL_BATCH:-1}; do      # more than one value: one output folder per value (a timing of the evaluation)
+    train)   for rep in $(seq "${REPEAT:-1}"); do for nulls in ${NULLS:-0:0}; do for eb in ${EVAL_BATCH:-1}; do      # more than one value: one output folder per value (a timing of the evaluation)
                sub="${OUT_SUB:-train}"; [ "${EVAL_BATCH:-1}" != "$eb" ] && sub="${sub}_evalbatch$eb"
+               [ "$nulls" != "0:0" ] && sub="${sub}_null_${nulls%:*}_${nulls#*:}"
                python -m pilot.autoctspp_run train --up "$UP" --dataset "${DATASET:-pemsbay}" --seq-len "$P" --archs "${ARCHS:-$R/searched.npy}" --seeds ${SEEDS:-0} --epochs "${EPOCHS:-100}" \
-                 --eval-batch "$eb" ${SHARD:+--shard "$SHARD"} ${LIMIT:+--limit "$LIMIT"} ${PAUSE_AFTER:+--pause-after "$PAUSE_AFTER"} ${STOP_EPOCH:+--stop-epoch "$STOP_EPOCH"} --out "$R/$sub" 2>&1 | tee -a "$R/log_${sub}_$SLURM_JOB_ID.txt" | grep -E "^data|^done|^skip|^epoch|^paused|^stopped|^resume|Error|Traceback|error"
-             done; done ;;
+                 --eval-batch "$eb" --null-train "${nulls%:*}" --null-test "${nulls#*:}" ${SHARD:+--shard "$SHARD"} ${LIMIT:+--limit "$LIMIT"} ${PAUSE_AFTER:+--pause-after "$PAUSE_AFTER"} ${STOP_EPOCH:+--stop-epoch "$STOP_EPOCH"} --out "$R/$sub" 2>&1 | tee -a "$R/log_${sub}_$SLURM_JOB_ID.txt" | grep -E "^data|^done|^skip|^epoch|^paused|^stopped|^resume|Error|Traceback|error"
+             done; done; done ;;
     *) echo "unknown step $step" ;;
   esac
   echo "step $step elapsed $(( $(date +%s) - t0 )) s"

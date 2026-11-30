@@ -116,6 +116,19 @@ def hand_network(gs, n_tod):
     gs.Network = network
 
 
+def set_null(gs, utils, null_train, null_test):
+    """The released loss and metrics do not count a target of 0.  "nan" counts it: in the loss and the validation MAE and RMSE
+    (null_train), in the test MAE and RMSE (null_test).  The MAPE never counts a target of 0."""
+    nan = float("nan")
+    assert all(n in gs.__dict__ for n in ("masked_mae", "masked_rmse", "metric"))
+    if null_train == "nan":
+        gs.masked_mae = lambda preds, labels, null_val=0.0: utils.masked_mae(preds, labels, nan)
+        gs.masked_rmse = lambda preds, labels, null_val=0.0: utils.masked_rmse(preds, labels, nan)
+    if null_test == "nan":
+        gs.metric = lambda pred, real: (utils.masked_mae(pred, real, nan).item(), utils.masked_mape(pred, real, 0.0).item(),
+                                        utils.masked_rmse(pred, real, nan).item())
+
+
 class Paused(Exception):
     """The job has no time for one more epoch; the checkpoint holds the run."""
 
@@ -229,6 +242,8 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--wall-hours", type=float, default=7.5, help="time of this call when the job gives no end time")
     p.add_argument("--pause-after", type=int, default=None, help="stop after this number of new epochs (a check of the resume)")
+    p.add_argument("--null-train", choices=["0", "nan"], default="0", help="released: 0, a target of 0 is not in the loss or the validation metrics")
+    p.add_argument("--null-test", choices=["0", "nan"], default="0", help="released: 0, a target of 0 is not in the test metrics")
     p.add_argument("--stop-epoch", type=int, default=None,
                    help="end each run after this number of epochs of the --epochs schedule, keep its checkpoint, write partial.json, go to the next run")
     a = p.parse_args()
@@ -274,6 +289,7 @@ def main():
                               g.batch_size, a.eval_batch, g.ratio)
     print(f"data {time.time() - t0:.0f} s; train {loader['x_train'].shape} val {loader['x_val'].shape} test {loader['x_test'].shape}; "
           f"gpu {torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'none'}", flush=True)
+    set_null(gs, utils, a.null_train, a.null_test)
     train = resumable(gs)
     hand_network(gs, clock[2])
     clock_loader = None
