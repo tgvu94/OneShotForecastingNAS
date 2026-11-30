@@ -21,6 +21,7 @@ Forms:
   H7  H6 with a learning rate of 0.0001
   H8  no fit (zero-shot)
   H9  H1 with dropout off in the frozen part (the error of a head fit on stored features of the frozen model)
+  H10 H9 with a residual MLP head: the released linear layer plus a path of 1,024 units (SiLU) whose last layer starts at zero
 --init random leaves the released weights out (the same architecture from a random start; use it with H6).
 --share is the share of the training split, taken from its start.  --days cuts the series to its first days before the split.
 
@@ -37,7 +38,7 @@ import numpy as np
 CITIES = {"cd_didi": ("CD_DIDI", 10, 1, [4]), "sz_didi": ("SZ_DIDI", 10, 1, [4]),
           "sd": ("sd", 5, 5, None), "ca_d6": ("ca_d6", 5, 5, None), "ca_d10": ("ca_d10", 5, 5, None)}   # LargeST: pilot.opencity_data
 SIZES = {"mini": (128, 3, "OpenCity-mini.pth"), "base": (256, 3, "OpenCity-base.pth"), "plus": (512, 6, "OpenCity-plus.pth")}
-FORMS = ("H0", "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9")
+FORMS = ("H0", "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8", "H9", "H10")
 MASK = 0.001                                         # mape_thresh of conf/general_conf/pretrain.conf: the loss leaves targets <= MASK out
 
 
@@ -83,6 +84,20 @@ def load_city(city, days):
     day, week, _ = UP.dp.time_add(data, week_start, interval=interval, weekday_only=False, holiday_list=holidays)
     data = np.concatenate([data[..., None], day[..., None].astype(int), week[..., None].astype(int)], axis=-1)
     return name, interval, data, np.load(root / f"{name}_rn_adj.npy")
+
+
+def residual_head(linear, hidden=1024):
+    """The released head plus an MLP path; the path ends in a layer of zeros, so the output starts as that of the released head."""
+    import torch
+    class ResidualHead(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = linear
+            self.w1 = torch.nn.Linear(linear.in_features, hidden); self.w2 = torch.nn.Linear(hidden, linear.out_features)
+            torch.nn.init.zeros_(self.w2.weight); torch.nn.init.zeros_(self.w2.bias)
+        def forward(self, x):
+            return self.linear(x) + self.w2(torch.nn.functional.silu(self.w1(x)))
+    return ResidualHead()
 
 
 def set_trained(model, form):
@@ -134,11 +149,13 @@ def run_one(up, city, size, form, init, share, days, seed, max_epochs, batch_siz
         model.load_state_dict({k.replace("module.", "").replace("predictor.", "", 1): v for k, v in state.items()})
     if form == "H3":
         model.linear.reset_parameters()
+    if form == "H10":
+        model.linear = residual_head(model.linear)
     model = model.to(device)
     set_trained(model, form)
     n_all = sum(p.numel() for p in model.parameters()); n_train = sum(p.numel() for p in model.parameters() if p.requires_grad)
     epochs = max_epochs if max_epochs is not None else (3 if form in ("H0", "H2") else 100)
-    frozen_eval = form in ("H2", "H9")           # dropout off in the frozen part: its output for an input is then fixed
+    frozen_eval = form in ("H2", "H9", "H10")           # dropout off in the frozen part: its output for an input is then fixed
     if check:                                    # one batch forward and one update; nothing is written
         x, y = (t.squeeze(0).to(device) for t in next(iter(train_loader)))
         opt = torch.optim.Adam(params=model.parameters(), lr=0.001)
