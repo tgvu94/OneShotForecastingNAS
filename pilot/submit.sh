@@ -55,6 +55,9 @@
 #   pilot/submit.sh fmstudent [ROOT] DATASET            -> STID under BasicTS with soft targets (pilot/fmteacher_student.sbatch): one job
 #                                                          named fs_<DATASET> (JOB_NAME overrides), 8 h (TIME overrides); ARMS and SEEDS
 #                                                          select the runs; ROOT holds teacher/ with the soft targets
+#   pilot/submit.sh distilts [ROOT]                     -> the reproduction of DistilTS at ETTh1 with its released code (pilot/distilts.sbatch):
+#                                                          one job named distilts (JOB_NAME overrides), 8 h (TIME overrides); SETTINGS,
+#                                                          ALPHAS, SEEDS select the runs; DATASET and HORIZON are unused
 # Cluster: the resource flags come from $CC_CLUSTER.  Default (Nibi, Fir, Rorqual): one 3g.40gb slice of an H100, 8 CPUs, 32 GB,
 #   account def-rwpazzi_gpu.  trillium: one whole H100 (no slices there; 24 cores and the memory share come with the card),
 #   account def-rwpazzi; Trillium refuses --cpus-per-task, --mem and the slice string.  Submit there from the GPU login node, with
@@ -121,7 +124,9 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STRIDE: ALL carries it
   fmstudent) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmteacher_student_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmteacher_student.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # ARMS and SEEDS are space lists: ALL carries them
-  *) echo "unknown mode $mode (fmteacher | fmstudent | tsnn | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
+  *) echo "unknown mode $mode (distilts | fmteacher | fmstudent | tsnn | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -132,6 +137,8 @@ elif [ "$mode" = chronos ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
   mkdir -p "$ROOT"
+elif [ "$mode" = distilts ]; then
+  if [ ! -s "$NAS_ROOT/DistilTS/run.py" ] || [ ! -s "$NAS_ROOT/TimeMoE-50M/config.json" ] || [ ! -x "${DISTILTS_VENV:-$HOME/distilts-venv}/bin/python" ]; then echo "refusing: the upstream tree, the teacher weights or the venv is missing (pilot/distilts_setup.sh)"; exit 1; fi
 elif [ "$mode" = fmteacher ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
