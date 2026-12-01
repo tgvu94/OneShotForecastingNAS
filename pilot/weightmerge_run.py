@@ -7,7 +7,8 @@ The fits have the form C4 (no prompt and no mixing block), which trains no weigh
 two cities line up.  No gradient step runs here.
 
 Source sets per target city:  all = every other city;  kind = the other cities of the same kind (speed or flow);
-self = the target alone (a check: alpha = 1 must give the error of the fit at the target).
+self = the target alone (a check: alpha = 1 must give the error of the fit at the target);
+single_<city> = one other city alone at alpha = 1 (the control: a plain transfer of its fitted model).
 It writes <out>/<set>_seed<seed>.json with the validation and the test error for each alpha.
 
   python -m pilot.weightmerge_run --up $NAS_ROOT/CompactST --target sd --cities shenzhen chengdu sd ca_d3 ca_d6 ca_d10 \
@@ -55,6 +56,7 @@ def main(argv=None):
     others = [c for c in a.cities if c != a.target]
     kind = [c for c in others if (c in SPEED) == (a.target in SPEED)]
     sets = {"all": others, "kind": kind, "self": [a.target]}
+    sets.update({f"single_{c}": [c] for c in others})      # the control: the fitted model of one other city, alpha = 1
     for name, src in sets.items():
         f = out / f"{name}_seed{a.seed}.json"
         if f.exists():
@@ -68,7 +70,7 @@ def main(argv=None):
         rec = {"target": a.target, "set": name, "sources": src, "seed": a.seed, "share": a.share, "nodes": args.num_nodes,
                "merged_tensors": len(fl), "norm_of_task_vectors": [float(v.norm()) for v in vecs], "cosine": cos, "alphas": []}
         t0 = time.time()
-        for al in ([1.0] if name == "self" else sorted(set(a.alphas + [float(len(src))]))):
+        for al in ([1.0] if name == "self" or name.startswith("single_") else sorted(set(a.alphas + [float(len(src))]))):
             sd = dict(pre); sd.update({k: pre[k] + al * mean[k] for k in fl})
             model.load_state_dict(sd)
             r = {"alpha": al, "val": evaluate(fs, wrapper, val_loader, adj_dict, args), "test": evaluate(fs, wrapper, test_loader, adj_dict, args)}
