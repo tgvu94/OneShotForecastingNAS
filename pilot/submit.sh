@@ -48,6 +48,8 @@
 #   pilot/submit.sh tsnn [ROOT] DATASET                 -> TSNN with its released layers (pilot/tsnn.sbatch): one job named
 #                                                          tsnn_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); DATASET is a folder
 #                                                          name of BasicTS/datasets; DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL select the runs; ROOT is unused
+#   pilot/submit.sh weightmerge [ROOT]                  -> a merge of the weights of CompactST fits of other cities (pilot/weightmerge.sbatch):
+#                                                          one job named weightmerge (JOB_NAME overrides), 3 h (TIME overrides); DATASETS and SEED select the runs; ROOT and DATASET are unused
 #   pilot/submit.sh tsnnforms [ROOT] DATASET            -> hand forms that add the graph neighbours to TSNN (pilot/tsnn_forms.sbatch): one job
 #                                                          named tsnnf_<DATASET> (JOB_NAME overrides), 4 h (TIME overrides); FORMS selects the form:k runs; ROOT is unused
 #   pilot/submit.sh fmteacher [ROOT] DATASET            -> the teacher pass of fmteacher (pilot/fmteacher_teacher.sbatch): Chronos-2 on the
@@ -119,6 +121,8 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, SIZES, FORMS, RANDOM_FORMS, SEEDS, SHARE, DAYS, INIT, MAX_EPOCHS, BATCH_SIZE, OUT_SUB, EXPERIMENT: ALL carries them
   tsnn)    name=${JOB_NAME:-tsnn_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnn_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL: ALL carries them
+  weightmerge) name=${JOB_NAME:-weightmerge}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightmerge_%j.log"); script=pilot/weightmerge.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, SEED: ALL carries them
   tsnnforms) name=${JOB_NAME:-tsnnf_$DATASET}; extra=(--time=${TIME:-04:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnnforms_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn_forms.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # FORMS: ALL carries it
   evost)   name=${JOB_NAME:-ev_$DATASET}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/evost_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/evost.sbatch
@@ -135,7 +139,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # SEEDS is a space list: ALL carries it
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (weightmerge | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -160,6 +164,8 @@ elif [ "$mode" = fmstudent ]; then
   if [ ! -s "$ROOT/teacher/soft_train.npy" ]; then echo "refusing: $ROOT/teacher/soft_train.npy is missing (pilot/submit.sh fmteacher, then pull-results)"; exit 1; fi
 elif [ "$mode" = autoctspp ]; then
   if [ ! -s "$NAS_ROOT/AutoCTS_plusplus/NAS_Net/AHC/AHC_param/AHC_0.pth" ]; then echo "refusing: the upstream tree is missing (pilot/autoctspp_setup.sh)"; exit 1; fi
+elif [ "$mode" = weightmerge ]; then
+  if [ ! -s "$NAS_ROOT/CompactST/checkpoint/stmixer.pt" ]; then echo "refusing: the upstream tree is missing (pilot/compactst_setup.sh)"; exit 1; fi
 elif [ "$mode" = compactst ]; then
   if [ ! -s "$NAS_ROOT/CompactST/checkpoint/stmixer.pt" ]; then echo "refusing: the upstream tree is missing (pilot/compactst_setup.sh)"; exit 1; fi
   [ -n "${DATASETS:-}" ] || if ! ls "$(dirname "$NAS_ROOT")"/all_datasets/compactst/data/"$(sed "s/chengdu/chengdu_traffic/;s/shenzhen/shenzhen_traffic/" <<<"$DATASET")".dat >/dev/null 2>&1; then echo "refusing: the dataset file of $DATASET is missing (python -m pilot.compactst_data --city $DATASET)"; exit 1; fi

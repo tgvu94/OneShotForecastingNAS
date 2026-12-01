@@ -148,7 +148,7 @@ def evaluate(fs, wrapper, loaders, adj_dict, args):
     return {"mae": float(mae), "rmse": float(rmse), "mape": float(mape), "windows": int(len(y))}
 
 
-def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file):
+def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_weights=False):
     import torch
     import torch.nn as nn
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -196,6 +196,8 @@ def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file):
     rec["eval_seconds"] = time.time() - t2
     if device.type == "cuda":
         rec["peak_gpu_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
+    if save_weights:                                 # the weights of the pre-trained part after the fit (pilot.weightmerge_run)
+        torch.save({k: v.detach().cpu() for k, v in wrapper.pre_trained_model.state_dict().items()}, out_file.with_suffix(".pt"))
     tmp = out_file.with_suffix(".tmp")
     tmp.write_text(json.dumps(rec, indent=1)); tmp.replace(out_file)
     print(f"done {out_file.name}: epochs {rec.get('epochs_run', 0)} best {rec.get('best_epoch', 0)} fit {rec.get('fit_seconds', 0):.0f} s "
@@ -211,6 +213,7 @@ def main(argv=None):
     ap.add_argument("--share", type=float, default=0.05)
     ap.add_argument("--init", default="pretrained", choices=("pretrained", "random"))
     ap.add_argument("--max-epochs", type=int, default=None)
+    ap.add_argument("--save-weights", action="store_true", help="keep the weights of the pre-trained part after the fit, next to the json")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     out = Path(args.out).resolve()
@@ -221,7 +224,7 @@ def main(argv=None):
             f = out / f"{form}_{args.init}_share{args.share:g}_seed{seed}.json"
             if f.exists():
                 print(f"skip {f.name}"); continue
-            run_one(fs, up, args.city, form, args.init, args.share, seed, args.max_epochs, f)
+            run_one(fs, up, args.city, form, args.init, args.share, seed, args.max_epochs, f, args.save_weights)
     return 0
 
 
