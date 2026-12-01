@@ -65,6 +65,9 @@
 #   pilot/submit.sh largecost [ROOT]                    -> cost projection of models at LargeST CA from a few epochs, in the tree of the
 #                                                          FaST release (pilot/largecost_probe.sbatch): one job named lc_probe (JOB_NAME
 #                                                          overrides), 8 h (TIME overrides); RUNS and EPOCHS select the runs; ROOT is unused
+#   pilot/submit.sh patchstg [ROOT]                     -> PatchSTG with its released code at LargeST CA (pilot/largecost_patchstg.sbatch): one job
+#                                                          named lc_patchstg (JOB_NAME overrides), 8 h (TIME overrides); EPOCHS, NAME, BATCH,
+#                                                          SEED select the run; ROOT is unused
 #   pilot/submit.sh distilts [ROOT]                     -> the reproduction of DistilTS at ETTh1 with its released code (pilot/distilts.sbatch):
 #                                                          one job named distilts (JOB_NAME overrides), 8 h (TIME overrides); SETTINGS,
 #                                                          ALPHAS, SEEDS select the runs; DATASET and HORIZON are unused
@@ -142,9 +145,11 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # SEEDS is a space list: ALL carries it
   largecost) name=${JOB_NAME:-lc_probe}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/largecost_${JOB_NAME:-probe}_%j.log"); script=pilot/largecost_probe.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # RUNS is a space list: ALL carries it
+  patchstg) name=${JOB_NAME:-lc_patchstg}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/largecost_${JOB_NAME:-patchstg}_%j.log"); script=pilot/largecost_patchstg.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (weightmerge | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (weightmerge | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -164,6 +169,9 @@ elif [ "$mode" = fmteacher ]; then
 elif [ "$mode" = largecost ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/FaST/main-master/datasets/CA/his.npz" ]; then echo "refusing: the FaST tree or its CA data is missing (python -m pilot.largecost_data)"; exit 1; fi
+elif [ "$mode" = patchstg ]; then
+  if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+  if [ ! -s "$NAS_ROOT/PatchSTG/main.py" ] || [ ! -e "$NAS_ROOT/PatchSTG/data/CA/flowca.npz" ]; then echo "refusing: the PatchSTG tree or data/CA/flowca.npz is missing"; exit 1; fi
 elif [ "$mode" = largestid ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: the BasicTS dataset folder of $DATASET is missing (python -m pilot.sensorsample_data --write)"; exit 1; fi
