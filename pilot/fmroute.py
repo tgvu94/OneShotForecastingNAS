@@ -176,7 +176,8 @@ def cmd_chronos(args) -> int:
     raw = load_raw(args.dataset)
     series = raw[:, :, 0].astype(np.float32)
     series[~np.isfinite(series) | (series == 0)] = np.nan
-    rows = split_rows(len(raw), WINDOW, HORIZON, args.split)
+    # --rows-file: the first target rows come from a file (pilot.fmteacher_soft rows) and --split only names the outputs
+    rows = np.load(args.rows_file) if args.rows_file else split_rows(len(raw), WINDOW, HORIZON, args.split)
     if args.limit_windows:
         rows = rows[np.unique(np.linspace(0, len(rows) - 1, args.limit_windows).astype(int))]
     ctx = args.context_steps or 7 * 24 * 60 // CITY[args.dataset]["step_min"]
@@ -195,7 +196,8 @@ def cmd_chronos(args) -> int:
         parts.append(part)
         if part.exists():
             continue
-        x = np.stack([series[max(r - ctx, 0):r].T for r in rows[a:b]])              # [windows, sensors, context]
+        x = [series[max(r - ctx, 0):r].T for r in rows[a:b]]                         # a row before the first week: NaN on the left
+        x = np.stack([np.pad(w, ((0, 0), (ctx - w.shape[1], 0)), constant_values=np.nan) for w in x])   # [windows, sensors, context]
         if args.setting == "joint":
             inputs, bs = x, args.batch_size or n_sensors * 1
         else:
@@ -514,6 +516,7 @@ def main(argv=None) -> int:
     p.add_argument("--context-steps", type=int, default=None, help="default: one week of the city clock")
     p.add_argument("--chunk", type=int, default=None, help="windows per part file"); p.add_argument("--batch-size", type=int, default=None)
     p.add_argument("--limit-windows", type=int, default=None, help="a timing run on this many windows, spread over the split")
+    p.add_argument("--rows-file", default=None, help="a .npy file of first target rows, in place of the windows of --split")
     p = sub.add_parser("cells"); p.add_argument("--root", required=True); p.add_argument("--dataset", required=True)
     p = sub.add_parser("measures"); p.add_argument("--roots", nargs="+", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("regimecheck")

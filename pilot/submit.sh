@@ -48,6 +48,13 @@
 #   pilot/submit.sh tsnn [ROOT] DATASET                 -> TSNN with its released layers (pilot/tsnn.sbatch): one job named
 #                                                          tsnn_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); DATASET is a folder
 #                                                          name of BasicTS/datasets; DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL select the runs; ROOT is unused
+#   pilot/submit.sh fmteacher [ROOT] DATASET            -> the teacher pass of fmteacher (pilot/fmteacher_teacher.sbatch): Chronos-2 on the
+#                                                          training and validation windows of the published split of DATASET (metrla,
+#                                                          pemsbay), one job named ft_<DATASET>, 8 h (TIME overrides); STRIDE sets the
+#                                                          step between training windows (default 3); needs the chronos venv and weights
+#   pilot/submit.sh fmstudent [ROOT] DATASET            -> STID under BasicTS with soft targets (pilot/fmteacher_student.sbatch): one job
+#                                                          named fs_<DATASET> (JOB_NAME overrides), 8 h (TIME overrides); ARMS and SEEDS
+#                                                          select the runs; ROOT holds teacher/ with the soft targets
 # Cluster: the resource flags come from $CC_CLUSTER.  Default (Nibi, Fir, Rorqual): one 3g.40gb slice of an H100, 8 CPUs, 32 GB,
 #   account def-rwpazzi_gpu.  trillium: one whole H100 (no slices there; 24 cores and the memory share come with the card),
 #   account def-rwpazzi; Trillium refuses --cpus-per-task, --mem and the slice string.  Submit there from the GPU login node, with
@@ -110,7 +117,11 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # SETTINGS, SPLITS, SEEDS, FORMS, EPOCHS, MAX_ROWS: ALL carries them
   infobatch) name=${JOB_NAME:-ib_$DATASET}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/infobatch_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/infobatch.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # RUNS, CIFAR_EPOCHS, MAX_BATCHES: ALL carries them
-  *) echo "unknown mode $mode (tsnn | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  fmteacher) name=ft_$DATASET; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmteacher_teacher_${DATASET}_%j.log"); script=pilot/fmteacher_teacher.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STRIDE: ALL carries it
+  fmstudent) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmteacher_student_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmteacher_student.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # ARMS and SEEDS are space lists: ALL carries them
+  *) echo "unknown mode $mode (fmteacher | fmstudent | tsnn | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -121,6 +132,13 @@ elif [ "$mode" = chronos ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
   mkdir -p "$ROOT"
+elif [ "$mode" = fmteacher ]; then
+  if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
+  if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
+  mkdir -p "$ROOT"
+elif [ "$mode" = fmstudent ]; then
+  if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+  if [ ! -s "$ROOT/teacher/soft_train.npy" ]; then echo "refusing: $ROOT/teacher/soft_train.npy is missing (pilot/submit.sh fmteacher, then pull-results)"; exit 1; fi
 elif [ "$mode" = autoctspp ]; then
   if [ ! -s "$NAS_ROOT/AutoCTS_plusplus/NAS_Net/AHC/AHC_param/AHC_0.pth" ]; then echo "refusing: the upstream tree is missing (pilot/autoctspp_setup.sh)"; exit 1; fi
 elif [ "$mode" = compactst ]; then
