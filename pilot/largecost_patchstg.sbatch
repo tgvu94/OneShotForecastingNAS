@@ -6,6 +6,8 @@
 # EPOCHS (default 3) is the epoch count: 3 gives a cost projection, 50 is the stock value.  NAME (default probe) names the log and
 # the weights.  BATCH (default: the value of config/CA.conf, 16) and SEED (default: the value of the config, 1111) override.
 # The release has no checkpoint to continue from: a killed run starts again.
+# main.py of the release parses --config alone first and refuses every other argument; the launcher below makes that first parse
+# keep the unknown arguments, and leaves the files of the release unchanged.
 # Output: "run ..." (wall time, peak GPU memory, mean GPU use), "cost ..." (seconds of each training pass from the log of the
 # release, the median, and the projection for 50 epochs), and the last lines of the log (the test metrics).
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
@@ -17,7 +19,8 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 rm -f "$logf"
 mem=$(mktemp); ( while true; do nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits >> "$mem" 2>/dev/null; sleep 10; done ) & poll=$!
 t0=$(date +%s)
-python main.py --config ./config/CA.conf --cuda 0 --num_workers ${WORKERS:-16} --max_epoch ${EPOCHS:-3} ${BATCH:+--batch_size $BATCH} ${SEED:+--seed $SEED} \
+python -c 'import argparse, runpy; argparse.ArgumentParser.parse_args = lambda s, *a, **k: s.parse_known_args(*a, **k)[0]; runpy.run_path("main.py", run_name="__main__")' \
+  --config ./config/CA.conf --cuda 0 --num_workers ${WORKERS:-16} --max_epoch ${EPOCHS:-3} ${BATCH:+--batch_size $BATCH} ${SEED:+--seed $SEED} \
   --model_file ./cpt/largecost_$name --log_file "$logf" 2>&1 | grep -E "Error|error|Traceback|Killed" | tail -5
 kill $poll 2>/dev/null
 echo "run patchstg CA $name wall $(( $(date +%s) - t0 )) s peak_gpu_mib $(cut -d, -f1 "$mem" | sort -n | tail -1) mean_gpu_use $(awk -F, '{s+=$2;n++} END{if(n) printf "%.0f", s/n}' "$mem")"
