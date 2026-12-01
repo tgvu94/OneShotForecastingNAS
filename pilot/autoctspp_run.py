@@ -49,7 +49,8 @@ def arch_id(arch):
     if isinstance(arch, dict) and "arch" in arch:
         return f"{arch_id(arch['arch'])}_clock_{arch['clock']}"
     if isinstance(arch, dict):
-        return f"{arch['hand_model']}_{arch['clock']}"
+        size = "".join(f"_{k[0]}{arch[k]}" for k in ("width", "layers") if k in arch)
+        return f"{arch['hand_model']}_{arch['clock']}{size}"
     return "".join(str(int(v)) for pair in arch for v in pair)
 
 
@@ -96,6 +97,15 @@ def with_clock(loader, clock, ratio, seq_len, batch, eval_batch, utils):
     return out
 
 
+def cut_train(loader, n, batch, utils):
+    """The loader with the last n windows of the train set only.  The validation set, the test set and the scaler do not change."""
+    assert 0 < n <= len(loader["x_train"]), (n, len(loader["x_train"]))
+    out = dict(loader)
+    out["x_train"], out["y_train"] = loader["x_train"][-n:], loader["y_train"][-n:]
+    out["train_loader"] = utils.DataLoader(out["x_train"], out["y_train"], batch)
+    return out
+
+
 def hand_network(gs, n_tod):
     """gs.Network also builds a hand model when the architecture is a hand-model record.  n_tod: the steps in a day."""
     released = gs.Network
@@ -111,7 +121,8 @@ def hand_network(gs, n_tod):
             return net
         if isinstance(arch, dict):
             from pilot.hand_models import ReleaseNet
-            return ReleaseNet(arch["hand_model"], arch["clock"], args.num_nodes, args.output_len, n_tod)
+            return ReleaseNet(arch["hand_model"], arch["clock"], args.num_nodes, args.output_len, n_tod,
+                              width=arch.get("width"), layers=arch.get("layers"))
         return released(adj_mx, scaler, args, arch)
     gs.Network = network
 
@@ -244,6 +255,7 @@ def main():
     p.add_argument("--pause-after", type=int, default=None, help="stop after this number of new epochs (a check of the resume)")
     p.add_argument("--null-train", choices=["0", "nan"], default="0", help="released: 0, a target of 0 is not in the loss or the validation metrics")
     p.add_argument("--null-test", choices=["0", "nan"], default="0", help="released: 0, a target of 0 is not in the test metrics")
+    p.add_argument("--train-last", type=int, default=None, help="train on the last n windows of the train set (released: all)")
     p.add_argument("--stop-epoch", type=int, default=None,
                    help="end each run after this number of epochs of the --epochs schedule, keep its checkpoint, write partial.json, go to the next run")
     a = p.parse_args()
@@ -312,6 +324,8 @@ def main():
             if clock_loader is None:
                 clock_loader = with_clock(loader, clock, g.ratio, g.seq_len, g.batch_size, a.eval_batch, utils)
             run_loader = clock_loader
+        if a.train_last:
+            run_loader = cut_train(run_loader, a.train_last, g.batch_size, utils)
         hook = Hook(d / "ckpt.pt", a.epochs, deadline, a.pause_after, buf, f"{arch_id(arch)} seed {seed}", a.stop_epoch)
         try:
             with contextlib.redirect_stdout(buf):

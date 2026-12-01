@@ -9,6 +9,7 @@
 #             STOP_EPOCH=n ends each run after n epochs of the EPOCHS schedule and keeps its checkpoint (a short label).
 #             NULLS is a space list of pairs train:test (0 or nan; released 0:0): nan counts a target of 0 in the loss and the validation
 #             metrics (train) or in the test metrics (test); a pair that is not 0:0 writes to its own output folder.
+#             TRAIN_LAST=n trains on the last n windows of the train set; give it its own OUT_SUB.
 #   train     pilot.autoctspp_run train on ARCHS (default: searched.npy) with SEEDS, EPOCHS, EVAL_BATCH, SHARD, LIMIT, OUT_SUB
 # The upstream tree is $NAS_ROOT/AutoCTS_plusplus (pilot/autoctspp_setup.sh).  A finished run is skipped.
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
@@ -34,7 +35,7 @@ for step in ${STEPS:-train}; do
                sub="${OUT_SUB:-train}"; [ "${EVAL_BATCH:-1}" != "$eb" ] && sub="${sub}_evalbatch$eb"
                [ "$nulls" != "0:0" ] && sub="${sub}_null_${nulls%:*}_${nulls#*:}"
                python -m pilot.autoctspp_run train --up "$UP" --dataset "${DATASET:-pemsbay}" --seq-len "$P" --archs "${ARCHS:-$R/searched.npy}" --seeds ${SEEDS:-0} --epochs "${EPOCHS:-100}" \
-                 --eval-batch "$eb" --null-train "${nulls%:*}" --null-test "${nulls#*:}" ${SHARD:+--shard "$SHARD"} ${LIMIT:+--limit "$LIMIT"} ${PAUSE_AFTER:+--pause-after "$PAUSE_AFTER"} ${STOP_EPOCH:+--stop-epoch "$STOP_EPOCH"} --out "$R/$sub" 2>&1 | tee -a "$R/log_${sub}_$SLURM_JOB_ID.txt" | grep -E "^data|^done|^skip|^epoch|^paused|^stopped|^resume|Error|Traceback|error"
+                 --eval-batch "$eb" --null-train "${nulls%:*}" --null-test "${nulls#*:}" ${SHARD:+--shard "$SHARD"} ${LIMIT:+--limit "$LIMIT"} ${PAUSE_AFTER:+--pause-after "$PAUSE_AFTER"} ${STOP_EPOCH:+--stop-epoch "$STOP_EPOCH"} ${TRAIN_LAST:+--train-last "$TRAIN_LAST"} --out "$R/$sub" 2>&1 | tee -a "$R/log_${sub}_$SLURM_JOB_ID.txt" | grep -E "^data|^done|^skip|^epoch|^paused|^stopped|^resume|Error|Traceback|error"
              done; done; done ;;
     *) echo "unknown step $step" ;;
   esac

@@ -163,9 +163,15 @@ class ReleaseNet(nn.Module):
     value in channel 0 and, for the clock "index", the step of the day and the day of the week in channels 1 and 2; the output is
     [B, H, N, 1] in the scaled unit.  The clock "none" reads channel 0 only.  n_tod is the count of steps in a day (288 at 5 minutes)."""
 
-    def __init__(self, name: str, clock: str, num_nodes: int, horizon: int, n_tod: int = 288):
+    def __init__(self, name: str, clock: str, num_nodes: int, horizon: int, n_tod: int = 288, width=None, layers=None):
         super().__init__()
-        self.body = {"stid": STID, "staeformer": STAEformer}[name](num_nodes, horizon, clock, n_tod=n_tod if clock == "index" else None)
+        size = {}                                    # STID only: the width of each of its four embeddings, the count of its MLP layers
+        if width:
+            size.update(node_dim=width, embed_dim=width, temp_dim=width)
+        if layers:
+            size.update(num_layer=layers)
+        assert not size or name == "stid"
+        self.body = {"stid": STID, "staeformer": STAEformer}[name](num_nodes, horizon, clock, n_tod=n_tod if clock == "index" else None, **size)
 
     def forward(self, x):
         values = x[:, 0].transpose(1, 2)                                                     # [B, T, N]
