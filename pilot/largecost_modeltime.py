@@ -19,7 +19,8 @@ def main():
     ap.add_argument("--steps", type=int, default=40)
     ap.add_argument("--warmup", type=int, default=5)
     a = ap.parse_args()
-    sys.path.insert(0, os.getcwd())
+    here = os.path.dirname(os.path.abspath(__file__))     # pilot/baselines.py would hide the folder baselines/ of the tree
+    sys.path[:] = [os.getcwd()] + [q for q in sys.path if os.path.abspath(q or os.getcwd()) != here]
     mod = importlib.import_module(a.config.replace("/", "."))
     cfg = mod.CFG
     dev = torch.device("cuda")
