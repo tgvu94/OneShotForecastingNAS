@@ -5,6 +5,7 @@
 # EPOCHS is the epoch count of each run (default 3).  The script writes, next to each config, a file that imports the stock
 # config and changes two values only: the epoch count and the checkpoint folder.  WORKERS (default: the value of the stock
 # config, 4) sets the count of data loader processes for the three passes; the tag of the run then ends in _w<count>.
+# MODELTIME=1 runs pilot/largecost_modeltime.py for each config in place of the training: one line "modeltime ..." per config.
 # Output per run: "run ..." (wall time, peak GPU memory, mean GPU use from nvidia-smi), "cost ..." (the seconds of each training
 # and validation pass from the log of BasicTS, and the epoch count of the stock config), "best ..." (the test metrics).
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
@@ -12,6 +13,12 @@ source "$HOME/basicts-venv/bin/activate"
 tree="$NAS_ROOT/FaST/main-master"; cd "$tree"
 echo "start $(date -Is) host $(hostname) release $(git -C "$NAS_ROOT/FaST" rev-parse --short HEAD) torch $(python -c 'import torch;print(torch.__version__)')"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+if [ -n "${MODELTIME:-}" ]; then   # the time of the model alone, with no data loader (pilot/largecost_modeltime.py)
+  for r in ${RUNS:-FaST/CA_96_672 baselines/STID/CA_96_672}; do
+    python "$SLURM_SUBMIT_DIR/pilot/largecost_modeltime.py" --config "$r" 2>&1 | grep -E "^modeltime|Error|error|Traceback" | tail -5
+  done
+  echo "end $(date -Is)"; exit 0
+fi
 for r in ${RUNS:-FaST/CA_96_672 baselines/STID/CA_96_672}; do
   d=$(dirname "$r"); b=$(basename "$r"); tag=$(tr / _ <<<"$r")_e${EPOCHS:-3}${WORKERS:+_w$WORKERS}
   cat > "$d/costprobe_$b.py" <<PY
