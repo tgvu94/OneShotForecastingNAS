@@ -1,8 +1,9 @@
 # STID under the stock BasicTS pipeline at a LargeST network (Survey/experiments/sensorsample-plan.md).
 # The job script pilot/sensorsample_stid.sbatch copies this file to $NAS_ROOT/BasicTS/baselines/STID/large_network.py.
-# It is the stock config baselines/STID/CA.py (BasicTS commit 9a10e45) with three values from the environment:
+# It is the stock config baselines/STID/CA.py (BasicTS commit 9a10e45) with four values from the environment:
 #   LARGE_DATASET  CA | GLA | GBA | SD (default CA)      LARGE_SEED  integer (default 0)
 #   LARGE_NAME     name of the run folder under checkpoints/STID_large/<DATASET>/ (default full)
+#   LARGE_INPUT_LEN  count of input steps (default: the stock value of the dataset, 12); Survey/experiments/largecost-plan.md, step L3
 # The stock config sets no seed.  Every other value is the stock one: 100 epochs, batch 64, Adam with lr 0.002, masked MAE, a test pass after every epoch.
 import os
 import sys
@@ -24,7 +25,8 @@ RUN_NAME = os.environ.get('LARGE_NAME', 'full')
 
 regular_settings = get_regular_settings(DATA_NAME)
 NUM_NODES = load_dataset_desc(DATA_NAME)['shape'][1]
-INPUT_LEN, OUTPUT_LEN = regular_settings['INPUT_LEN'], regular_settings['OUTPUT_LEN']
+INPUT_LEN = int(os.environ.get('LARGE_INPUT_LEN') or regular_settings['INPUT_LEN'])
+OUTPUT_LEN = regular_settings['OUTPUT_LEN']
 TRAIN_VAL_TEST_RATIO = regular_settings['TRAIN_VAL_TEST_RATIO']
 NULL_VAL = regular_settings['NULL_VAL']
 NUM_EPOCHS = 100
