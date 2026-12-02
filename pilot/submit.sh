@@ -49,7 +49,7 @@
 #                                                          tsnn_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); DATASET is a folder
 #                                                          name of BasicTS/datasets; DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL select the runs; ROOT is unused
 #   pilot/submit.sh weightmerge [ROOT]                  -> a merge of the weights of CompactST fits of other cities (pilot/weightmerge.sbatch):
-#                                                          one job named weightmerge (JOB_NAME overrides), 3 h (TIME overrides); DATASETS and SEED select the runs; ROOT and DATASET are unused
+#                                                          one job named weightmerge (JOB_NAME overrides), 3 h (TIME overrides); DATASETS and SEEDS select the runs, SUB, SETS, ALPHAS, DRAWS and NOSUM the readings; ROOT and DATASET are unused
 #   pilot/submit.sh tsnnforms [ROOT] DATASET            -> hand forms that add the graph neighbours to TSNN (pilot/tsnn_forms.sbatch): one job
 #                                                          named tsnnf_<DATASET> (JOB_NAME overrides), 4 h (TIME overrides); FORMS selects the form:k runs; ROOT is unused
 #   pilot/submit.sh fmteacher [ROOT] DATASET            -> the teacher pass of fmteacher (pilot/fmteacher_teacher.sbatch): Chronos-2 on the
@@ -128,7 +128,7 @@ case "$mode" in
   tsnn)    name=${JOB_NAME:-tsnn_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnn_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL: ALL carries them
   weightmerge) name=${JOB_NAME:-weightmerge}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightmerge_%j.log"); script=pilot/weightmerge.sbatch
-           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, SEED: ALL carries them
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, SEEDS, SUB, SETS, ALPHAS, DRAWS, NOSUM: ALL carries them
   tsnnforms) name=${JOB_NAME:-tsnnf_$DATASET}; extra=(--time=${TIME:-04:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnnforms_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn_forms.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # FORMS: ALL carries it
   evost)   name=${JOB_NAME:-ev_$DATASET}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/evost_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/evost.sbatch

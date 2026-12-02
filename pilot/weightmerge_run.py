@@ -8,13 +8,15 @@ two cities line up.  No gradient step runs here.
 
 Source sets per target city:  all = every other city;  kind = the other cities of the same kind (speed or flow);
 self = the target alone (a check: alpha = 1 must give the error of the fit at the target);
-single_<city> = one other city alone at alpha = 1 (the control: a plain transfer of its fitted model).
+single_<city> = one other city alone at alpha = 1 (the control: a plain transfer of its fitted model);
+draw<i>_n<k> = k cities of the same kind, a fixed random draw for the target (the same cities for every seed of the fits).
+--sets selects the sets: all, kind, self, single (every other city), ksingle (the other cities of the same kind), draw.
 It writes <out>/<set>_seed<seed>.json with the validation and the test error for each alpha.
 
   python -m pilot.weightmerge_run --up $NAS_ROOT/CompactST --target sd --cities shenzhen chengdu sd ca_d3 ca_d6 ca_d10 \
       --weights results/weightmerge --out results/weightmerge/sd_in96_out48/merge
 """
-import argparse, contextlib, io, json, time
+import argparse, contextlib, io, json, random, time
 from pathlib import Path
 
 from pilot.compactst_data import CITIES
@@ -29,6 +31,10 @@ def main(argv=None):
     ap.add_argument("--cities", nargs="+", required=True); ap.add_argument("--weights", required=True)
     ap.add_argument("--seed", type=int, default=0); ap.add_argument("--share", type=float, default=0.05)
     ap.add_argument("--alphas", nargs="+", type=float, default=[0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3])
+    ap.add_argument("--sets", nargs="+", default=["all", "kind", "self", "single"], choices=("all", "kind", "self", "single", "ksingle", "draw"))
+    ap.add_argument("--draws", type=int, default=3, help="the count of random draws of the set draw")
+    ap.add_argument("--draw-size", type=int, default=3, help="the count of source cities in one draw")
+    ap.add_argument("--no-plain-sum", action="store_true", help="do not add alpha = the count of sources to the grid")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     out = Path(a.out).resolve(); wroot = Path(a.weights).resolve()
@@ -55,8 +61,12 @@ def main(argv=None):
 
     others = [c for c in a.cities if c != a.target]
     kind = [c for c in others if (c in SPEED) == (a.target in SPEED)]
-    sets = {"all": others, "kind": kind, "self": [a.target]}
-    sets.update({f"single_{c}": [c] for c in others})      # the control: the fitted model of one other city, alpha = 1
+    sets = {k: v for k, v in {"all": others, "kind": kind, "self": [a.target]}.items() if k in a.sets}
+    if "single" in a.sets or "ksingle" in a.sets:           # the control: the fitted model of one other city, alpha = 1
+        sets.update({f"single_{c}": [c] for c in (others if "single" in a.sets else kind)})
+    if "draw" in a.sets and len(kind) > a.draw_size:        # fewer sources of the same kind; the draw does not depend on the seed of the fits
+        for i in range(a.draws):
+            sets[f"draw{i}_n{a.draw_size}"] = sorted(random.Random(f"{a.target}:{i}").sample(sorted(kind), a.draw_size))
     for name, src in sets.items():
         f = out / f"{name}_seed{a.seed}.json"
         if f.exists():
@@ -70,7 +80,7 @@ def main(argv=None):
         rec = {"target": a.target, "set": name, "sources": src, "seed": a.seed, "share": a.share, "nodes": args.num_nodes,
                "merged_tensors": len(fl), "norm_of_task_vectors": [float(v.norm()) for v in vecs], "cosine": cos, "alphas": []}
         t0 = time.time()
-        for al in ([1.0] if name == "self" or name.startswith("single_") else sorted(set(a.alphas + [float(len(src))]))):
+        for al in ([1.0] if name == "self" or name.startswith("single_") else sorted(set(a.alphas + ([] if a.no_plain_sum else [float(len(src))])))):
             sd = dict(pre); sd.update({k: pre[k] + al * mean[k] for k in fl})
             model.load_state_dict(sd)
             r = {"alpha": al, "val": evaluate(fs, wrapper, val_loader, adj_dict, args), "test": evaluate(fs, wrapper, test_loader, adj_dict, args)}
