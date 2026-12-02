@@ -80,14 +80,15 @@ def load_source(city):
     return x, A
 
 
-def naive(x, steps_per_day, share=0.05):
-    """MAE and RMSE of the naive baselines on the test windows; `share` is the share of the training split (0.05 = few-shot)."""
+def naive(x, steps_per_day, share=0.05, windows=None):
+    """MAE and RMSE of the naive baselines on the test windows; `share` is the share of the training split (0.05 = few-shot).
+    `windows` replaces the share by a count of windows from the start of the record (the strict budget of pilot.compactst_run)."""
     x = x.astype(np.float64)
     T, N = x.shape
     L, H = IN_STEPS, OUT_STEPS
     nw = T - L - H + 1
     idx = np.arange(int(nw * 0.8), nw)
-    n_train = int(nw * 0.7 * share) + L + H - 1              # the steps that the training windows of the share cover
+    n_train = (windows if windows else int(nw * 0.7 * share)) + L + H - 1   # the steps that the training windows cover
     out = {"test_windows": int(len(idx)), "train_steps": int(n_train), "train_days": round(n_train / steps_per_day, 1)}
 
     def score(pred_of_h):
@@ -114,6 +115,7 @@ def main(argv=None):
     ap.add_argument("--city", nargs="+", required=True, choices=sorted(CITIES))
     ap.add_argument("--naive", action="store_true", help="print the naive baselines and write no file")
     ap.add_argument("--shares", nargs="+", type=float, default=[0.05, 1.0])
+    ap.add_argument("--days", nargs="+", type=float, default=[], help="strict budgets in days of windows, for the naive baselines")
     args = ap.parse_args(argv)
     out = data_root() / "compactst"
     for city in args.city:
@@ -123,6 +125,8 @@ def main(argv=None):
         print(f"{city}: {name} shape [{T}, {N}, 1], mean {x.mean():.3f}, zero share {float((x == 0).mean()):.4f}, edges {int(A.sum())}")
         for share in args.shares:
             print(f"  naive, share {share}: {json.dumps(naive(x, spd, share))}")
+        for days in args.days:
+            print(f"  naive, days {days:g}: {json.dumps(naive(x, spd, windows=int(round(days * spd))))}")
         if args.naive:
             continue
         (out / "data").mkdir(parents=True, exist_ok=True); (out / "adj_mx").mkdir(parents=True, exist_ok=True)

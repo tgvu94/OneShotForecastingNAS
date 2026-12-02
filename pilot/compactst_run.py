@@ -26,6 +26,11 @@ Forms (each one change against C0, but C5, which is one change against C6):
   C12 C11 with the prompt of the last layer at a start of one
 --init random leaves the released weights out (the same architecture from a random start).
 --share is the share of the training split (0.05 in the paper); the loader takes the first share * 0.7 of all windows.
+--days b is the strict budget (Survey/experiments/mergepool-plan.md): the fit uses the first b days of windows and nothing
+else.  The last fifth of them is the validation part of the early stop, the rest is the training data.  The released
+validation part and the test part are read after the fit only ("val" and "test"; "val_budget" is the part of the budget).
+--start-mean gives weight files of fits of other cities; the fit starts at their mean (the merged model at scale 1) and
+not at the released weights.  "{seed}" in a path is the seed of the run.  The file name has --start-tag in place of the start.
 
 Differences from the released main block: the test loader is built once and serves as the loader of the unseen dataset (the
 block builds it twice from the same file); the test pass before the fit and the torchinfo summary are left out; the
@@ -132,6 +137,33 @@ def build(fs, args, form, init, up):
     return wrapper, frozen
 
 
+def strict_budget(fs, windows):
+    """Replaces the training and the validation part of the released loader by parts of the first `windows` windows."""
+    import torch
+    mod = sys.modules[fs.load_data.__module__]
+    released, info = mod.unify_data_format, {}
+
+    def strict(name, data, args):
+        _, released_val, test, scaler = released(name, data, args)
+        L, H = args.in_steps, args.out_steps
+        n_val = max(1, windows // 5)
+        n_train = windows - n_val
+        assert n_train >= 1 and windows + L + H - 1 <= int((data.shape[0] - L - H + 1) * 0.7), "the budget leaves the training split"
+
+        def part(lo, hi, shuffle):
+            i = np.arange(lo, hi)[:, None]
+            x, y = np.array(data[i + np.arange(L)]), np.array(data[i + L + np.arange(H)])[..., [0]]
+            if scaler is not None:
+                x[..., [0]] = scaler.transform(x[..., [0]])
+            return torch.utils.data.DataLoader(torch.utils.data.TensorDataset(torch.FloatTensor(x), torch.FloatTensor(y)),
+                                               batch_size=args.batch_size, shuffle=shuffle)
+        info.update(budget_windows=windows, train_windows=n_train, budget_val_windows=n_val, record_steps=windows + L + H - 1,
+                    released_val=[(name, released_val)])
+        return part(0, n_train, True), part(n_train, windows, False), test, scaler
+    mod.unify_data_format = strict
+    return info, lambda: setattr(mod, "unify_data_format", released)
+
+
 def evaluate(fs, wrapper, loaders, adj_dict, args):
     """RMSE, MAE and MAPE with the released metric functions (the statements of trainer.test_model, with a return)."""
     import torch
@@ -148,7 +180,7 @@ def evaluate(fs, wrapper, loaders, adj_dict, args):
     return {"mae": float(mae), "rmse": float(rmse), "mape": float(mape), "windows": int(len(y))}
 
 
-def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_weights=False):
+def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_weights=False, days=0, start=(), tag=None):
     import torch
     import torch.nn as nn
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -156,17 +188,39 @@ def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_we
     args = make_args(fs, up, city, share, max_epochs, device)
     fs.args = args                                   # AdaptiveTune.forward reads the global `args` of its module
     t0 = time.time()
-    with contextlib.redirect_stdout(io.StringIO()) as buf:
-        trainset_loader, valset_loader, testset_loader, scaler_dict, adj_dict = fs.load_data(args.dataset_list, args)
+    budget, restore = {}, None
+    if days:
+        windows = int(round(days * CITIES[city][1]))
+        with open(Path(args.dataset_path) / "adj_mx" / f"{args.dataset}.json") as f:
+            all_windows = json.load(f)["shape"][0] - args.in_steps - args.out_steps + 1
+        args.train_ratio = windows / all_windows     # the released training part covers the budget (it gives the scaler only)
+        share = args.train_ratio / 0.7
+        budget, restore = strict_budget(fs, windows)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as buf:
+            trainset_loader, valset_loader, testset_loader, scaler_dict, adj_dict = fs.load_data(args.dataset_list, args)
+    finally:
+        if restore:
+            restore()
     print(buf.getvalue().strip().splitlines()[-1])
     t_data = time.time() - t0
     wrapper, frozen = build(fs, args, form, init, up)
+    if start:                                        # the mean of the fitted weights of other cities: the merged model at scale 1
+        sds = [torch.load(str(f).format(seed=seed), map_location="cpu") for f in start]
+        own = wrapper.pre_trained_model.state_dict()
+        assert all(sd.keys() == own.keys() and all(sd[k].shape == own[k].shape for k in own) for sd in sds), "the weights do not line up"
+        wrapper.pre_trained_model.load_state_dict(
+            {k: sum(sd[k] for sd in sds) / len(sds) if v.is_floating_point() else v for k, v in own.items()})
     wrapper = wrapper.to(device)
     n_train = sum(p.numel() for p in wrapper.parameters() if p.requires_grad)
     n_all = sum(p.numel() for p in wrapper.parameters())
-    rec = {"city": city, "dataset": args.dataset, "form": form, "init": init, "share": share, "seed": seed, "nodes": args.num_nodes,
+    rec = {"city": city, "dataset": args.dataset, "form": form, "init": tag if start else init, "share": share, "seed": seed, "nodes": args.num_nodes,
            "train_batches": len(trainset_loader), "weights": n_all, "trained_weights": n_train, "frozen_tensors": len(frozen),
            "device": str(device), "gpu": torch.cuda.get_device_name(0) if device.type == "cuda" else None, "data_seconds": t_data}
+    if start:
+        rec["start_mean_of"] = [str(f).format(seed=seed) for f in start]
+    if days:
+        rec.update(days=days, **{k: v for k, v in budget.items() if k != "released_val"})
     if form != "C8":
         loss = [fs.MaskedMAELoss(), nn.L1Loss() if form == "C7" else nn.HuberLoss()]
         optimizer = torch.optim.Adam([p for p in wrapper.parameters() if p.requires_grad], lr=args.lr,
@@ -191,7 +245,9 @@ def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_we
         rec.update(fit_seconds=time.time() - t1, epochs_run=len(val_curve), best_epoch=int(np.argmin(val_curve)) + 1,
                    val_loss_curve=val_curve)
     t2 = time.time()
-    rec["val"] = evaluate(fs, wrapper, valset_loader, adj_dict, args)
+    if days:
+        rec["val_budget"] = evaluate(fs, wrapper, valset_loader, adj_dict, args)
+    rec["val"] = evaluate(fs, wrapper, budget["released_val"] if days else valset_loader, adj_dict, args)
     rec["test"] = evaluate(fs, wrapper, testset_loader, adj_dict, args)
     rec["eval_seconds"] = time.time() - t2
     if device.type == "cuda":
@@ -213,18 +269,24 @@ def main(argv=None):
     ap.add_argument("--share", type=float, default=0.05)
     ap.add_argument("--init", default="pretrained", choices=("pretrained", "random"))
     ap.add_argument("--max-epochs", type=int, default=None)
+    ap.add_argument("--days", type=float, default=0, help="the strict budget: the first days of windows hold the training and the validation part")
+    ap.add_argument("--start-mean", nargs="+", default=[], help="weight files of fits of other cities; the fit starts at their mean")
+    ap.add_argument("--start-tag", default="merged", help="the name of the start in the file name when --start-mean is given")
     ap.add_argument("--save-weights", action="store_true", help="keep the weights of the pre-trained part after the fit, next to the json")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
+    start = [Path(p).resolve() for p in args.start_mean]      # before load_upstream, which changes the working directory
     fs, up = load_upstream(args.up)
     for seed in args.seeds:
         for form in args.forms:
-            f = out / f"{form}_{args.init}_share{args.share:g}_seed{seed}.json"
+            size = f"days{args.days:g}" if args.days else f"share{args.share:g}"
+            f = out / f"{form}_{args.start_tag if args.start_mean else args.init}_{size}_seed{seed}.json"
             if f.exists():
                 print(f"skip {f.name}"); continue
-            run_one(fs, up, args.city, form, args.init, args.share, seed, args.max_epochs, f, args.save_weights)
+            run_one(fs, up, args.city, form, args.init, args.share, seed, args.max_epochs, f, args.save_weights,
+                    args.days, start, args.start_tag)
     return 0
 
 
