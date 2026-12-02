@@ -6,8 +6,8 @@
 # EPOCHS (default 3) is the epoch count: 3 gives a cost projection, 50 is the stock value.  NAME (default probe) names the log and
 # the weights.  BATCH (default: the value of config/CA.conf, 16) and SEED (default: the value of the config, 1111) override.
 # The release has no checkpoint to continue from: a killed run starts again.
-# main.py of the release parses --config alone first and refuses every other argument; the launcher below makes that first parse
-# keep the unknown arguments, and leaves the files of the release unchanged.
+# The launcher is pilot/largecost_patchstg_run.py (it passes the arguments beside --config).  GPU_METRICS=1 computes the metrics of
+# the validation and test passes on the GPU with the formula of the release, and prints "metriccheck ..." once.
 # Output: "run ..." (wall time, peak GPU memory, mean GPU use), "cost ..." (seconds of each training pass from the log of the
 # release, the median, and the projection for 50 epochs), "marks ..." (the seconds after the start of the run at which the release wrote
 # each pass line of its log; the release prints no time for its validation and test passes), and the last lines of the log.
@@ -21,9 +21,8 @@ rm -f "$logf"
 mem=$(mktemp); ( while true; do nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits >> "$mem" 2>/dev/null; sleep 10; done ) & poll=$!
 t0=$(date +%s); stamps=$(mktemp); : > "$logf"
 ( tail -n +1 -F "$logf" 2>/dev/null | while IFS= read -r l; do echo "$(date +%s) $l"; done >> "$stamps" ) & stamp=$!
-python -c 'import argparse, runpy; argparse.ArgumentParser.parse_args = lambda s, *a, **k: s.parse_known_args(*a, **k)[0]; runpy.run_path("main.py", run_name="__main__")' \
-  --config ./config/CA.conf --cuda 0 --num_workers ${WORKERS:-16} --max_epoch ${EPOCHS:-3} ${BATCH:+--batch_size $BATCH} ${SEED:+--seed $SEED} \
-  --model_file ./cpt/largecost_$name --log_file "$logf" 2>&1 | grep -E "Error|error|Traceback|Killed" | tail -5
+python "$SLURM_SUBMIT_DIR/pilot/largecost_patchstg_run.py" --config ./config/CA.conf --cuda 0 --num_workers ${WORKERS:-16} --max_epoch ${EPOCHS:-3} ${BATCH:+--batch_size $BATCH} ${SEED:+--seed $SEED} \
+  --model_file ./cpt/largecost_$name --log_file "$logf" 2>&1 | grep -E "^metriccheck|Error|error|Traceback|Killed" | tail -6
 sleep 3; kill $poll $stamp 2>/dev/null
 echo "run patchstg CA $name wall $(( $(date +%s) - t0 )) s peak_gpu_mib $(cut -d, -f1 "$mem" | sort -n | tail -1) mean_gpu_use $(awk -F, '{s+=$2;n++} END{if(n) printf "%.0f", s/n}' "$mem")"
 python - "$logf" "$stamps" "$t0" <<'PY'
