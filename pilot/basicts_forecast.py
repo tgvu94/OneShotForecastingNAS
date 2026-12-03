@@ -144,7 +144,7 @@ def budget(ds: str, days: int, seed: int, out: str) -> dict:
     vals = [float(x) for x in re.findall(r"val/MAE: ([0-9.]+)", open(logs[-1]).read())]
     stop = (fit_rows - H, rows - 2 * H + 1)                                  # windows whose 12 target rows are inside the last fifth
     info = {"dataset": ds, "days": days, "seed": seed, "run": folder, "rows": rows, "fit_rows": fit_rows, "scaler": [mean, std],
-            "epochs": len(vals), "best_epoch": int(np.argmin(vals)) + 1, "val_mae_best_of_the_log": min(vals), "stop_windows": list(stop)}
+            "epochs": len(vals), "best_epoch": int(np.argmin(vals)) + 1, "val_mae_best_of_the_log": min(vals), "first_stop_window": stop[0]}
     d = os.path.join(out, f"{CITY[ds]}_in12_out12", "stid")
     os.makedirs(d, exist_ok=True)
     for part, start, w in (("stop", stop[0], stop[1] - stop[0]), ("test", n - test_len, test_len - 2 * H + 1)):

@@ -34,7 +34,7 @@ def city_weight(ds: str, days: int, seed: int, basicts: Path):
     """The weight of Chronos-2 with the lowest masked MAE on the early-stop windows of the budget; None if too few windows."""
     d = Path("results/fmroute") / f"{ds}_in12_out12" / "stid"
     info = json.load(open(d / f"forecast_stop_days{days}_seed{seed}.json"))
-    win = np.arange(info["stop_windows"][0], info["stop_windows"][1])          # window i has its first target row at 12 + i
+    win = np.arange(info["fit_rows"] - HORIZON, info["rows"] - 2 * HORIZON + 1)       # window i has its first target row at 12 + i
     S = np.load(d / f"forecast_stop_days{days}_seed{seed}.npy")
     teacher = Path("results/fmteacher") / f"{ds}_in12_out12" / "teacher"
     index, soft = np.load(teacher / "index_train.npy"), np.load(teacher / "soft_train.npy", mmap_mode="r")
