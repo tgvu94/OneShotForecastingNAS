@@ -29,6 +29,7 @@ Forms (each one change against C0, but C5, which is one change against C6):
 --days b is the strict budget (Survey/experiments/mergepool-plan.md): the fit uses the first b days of windows and nothing
 else.  The last fifth of them is the validation part of the early stop, the rest is the training data.  The released
 validation part and the test part are read after the fit only ("val" and "test"; "val_budget" is the part of the budget).
+--from-step s moves the budget: its windows start at step s of the record and not at step 0 (the file name gets "_from<s>").
 --start-mean gives weight files of fits of other cities; the fit starts at their mean (the merged model at scale 1) and
 not at the released weights.  "{seed}" in a path is the seed of the run.  The file name has --start-tag in place of the start.
 
@@ -137,8 +138,8 @@ def build(fs, args, form, init, up):
     return wrapper, frozen
 
 
-def strict_budget(fs, windows):
-    """Replaces the training and the validation part of the released loader by parts of the first `windows` windows."""
+def strict_budget(fs, windows, first=0):
+    """Replaces the training and the validation part of the released loader by parts of `windows` windows from window `first`."""
     import torch
     mod = sys.modules[fs.load_data.__module__]
     released, info = mod.unify_data_format, {}
@@ -148,7 +149,8 @@ def strict_budget(fs, windows):
         L, H = args.in_steps, args.out_steps
         n_val = max(1, windows // 5)
         n_train = windows - n_val
-        assert n_train >= 1 and windows + L + H - 1 <= int((data.shape[0] - L - H + 1) * 0.7), "the budget leaves the training split"
+        assert n_train >= 1 and first + windows + L + H - 1 <= int((data.shape[0] - L - H + 1) * 0.7), "the budget leaves the training split"
+        assert not first or scaler is None, "a moved budget needs a model with no scaler of the training part"
 
         def part(lo, hi, shuffle):
             i = np.arange(lo, hi)[:, None]
@@ -158,8 +160,8 @@ def strict_budget(fs, windows):
             return torch.utils.data.DataLoader(torch.utils.data.TensorDataset(torch.FloatTensor(x), torch.FloatTensor(y)),
                                                batch_size=args.batch_size, shuffle=shuffle)
         info.update(budget_windows=windows, train_windows=n_train, budget_val_windows=n_val, record_steps=windows + L + H - 1,
-                    released_val=[(name, released_val)])
-        return part(0, n_train, True), part(n_train, windows, False), test, scaler
+                    first_step=first, released_val=[(name, released_val)])
+        return part(first, first + n_train, True), part(first + n_train, first + windows, False), test, scaler
     mod.unify_data_format = strict
     return info, lambda: setattr(mod, "unify_data_format", released)
 
@@ -180,7 +182,7 @@ def evaluate(fs, wrapper, loaders, adj_dict, args):
     return {"mae": float(mae), "rmse": float(rmse), "mape": float(mape), "windows": int(len(y))}
 
 
-def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_weights=False, days=0, start=(), tag=None):
+def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_weights=False, days=0, start=(), tag=None, first=0):
     import torch
     import torch.nn as nn
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -195,7 +197,7 @@ def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_we
             all_windows = json.load(f)["shape"][0] - args.in_steps - args.out_steps + 1
         args.train_ratio = windows / all_windows     # the released training part covers the budget (it gives the scaler only)
         share = args.train_ratio / 0.7
-        budget, restore = strict_budget(fs, windows)
+        budget, restore = strict_budget(fs, windows, first)
     try:
         with contextlib.redirect_stdout(io.StringIO()) as buf:
             trainset_loader, valset_loader, testset_loader, scaler_dict, adj_dict = fs.load_data(args.dataset_list, args)
@@ -270,6 +272,7 @@ def main(argv=None):
     ap.add_argument("--init", default="pretrained", choices=("pretrained", "random"))
     ap.add_argument("--max-epochs", type=int, default=None)
     ap.add_argument("--days", type=float, default=0, help="the strict budget: the first days of windows hold the training and the validation part")
+    ap.add_argument("--from-step", type=int, default=0, help="with --days: the step of the record where the budget starts")
     ap.add_argument("--start-mean", nargs="+", default=[], help="weight files of fits of other cities; the fit starts at their mean")
     ap.add_argument("--start-tag", default="merged", help="the name of the start in the file name when --start-mean is given")
     ap.add_argument("--save-weights", action="store_true", help="keep the weights of the pre-trained part after the fit, next to the json")
@@ -282,11 +285,13 @@ def main(argv=None):
     for seed in args.seeds:
         for form in args.forms:
             size = f"days{args.days:g}" if args.days else f"share{args.share:g}"
+            assert args.days or not args.from_step, "--from-step needs --days"
+            size += f"_from{args.from_step}" if args.from_step else ""
             f = out / f"{form}_{args.start_tag if args.start_mean else args.init}_{size}_seed{seed}.json"
             if f.exists():
                 print(f"skip {f.name}"); continue
             run_one(fs, up, args.city, form, args.init, args.share, seed, args.max_epochs, f, args.save_weights,
-                    args.days, start, args.start_tag)
+                    args.days, start, args.start_tag, args.from_step)
     return 0
 
 
