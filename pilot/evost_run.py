@@ -224,7 +224,8 @@ def train(opt):
 
 
 def bundle_path(kind, district, year):
-    return out_dir(kind, district) / 'data' / 'bundles' / 'stae' / ('%s_%d.npz' % (district.upper(), year))
+    folder = 'stae' + ('_' + os.environ['EVOST_BUNDLE_SET'] if os.environ.get('EVOST_BUNDLE_SET') else '')   # a second set of evaluation seeds has its own bundles
+    return out_dir(kind, district) / 'data' / 'bundles' / folder / ('%s_%d.npz' % (district.upper(), year))
 
 
 def export(opt):
