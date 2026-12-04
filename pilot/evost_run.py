@@ -22,6 +22,7 @@ maintain   runs the studies `maintenance` and `prompt` of the upstream tree for 
            protocol, and the three actions at each history budget.  The study `cold` is the released driver
            history_budget/e17_coldstart.py (the identity rules of a new sensor); it reads the graph bundle beside the bundle
            when that file exists (bundles/gcn/, from `export_bundles.py graph`).
+           A study whose name starts with `newsensor` is ours (pilot/newsensor_cold.py), under the protocol of `cold`.
 
 Outputs: results/evost/<district>/train/<year>_s<seed>.json (seconds, epochs, peak memory, test errors),
 results/evost/<district>/data/ (checkpoints, logs, bundles; large), results/evost/<district>_<year>/<study>_s<seed>/ (the
@@ -254,6 +255,8 @@ def maintain(opt):
                 shutil.rmtree(target)
             if study.startswith('closed'):
                 driver = [str(Path(__file__).resolve().parent / 'evost_closed.py')]
+            elif study.startswith('newsensor'):       # ours: the curve over the history and the ceiling of a combination (pilot/newsensor_cold.py)
+                driver = [str(Path(__file__).resolve().parent / 'newsensor_cold.py')]
             elif study == 'cold':                     # the arms of a new sensor at 64 and 256 windows; run.py has no entry for this driver
                 driver = [str(UP / 'experiments' / 'evost' / 'history_budget' / 'e17_coldstart.py')]
             else:
