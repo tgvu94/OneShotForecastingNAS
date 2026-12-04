@@ -15,6 +15,12 @@ train   writes results/fmroute/<city>_in12_out12/neural/<form>_s<seed>/: one che
 gate    the form, the epoch and the shift with the lowest MAE of the first half (mean of the seeds); the second half is scored
         and read against the rows of SELECT_GATE.json (pilot.fmroute_select).  Nothing is chosen on the second half.
 test    refuses to run unless the gate is met; the common test windows, against the rows of SELECT_TEST.json.
+--days B (Section 11.9 of the plan): the selector reads the first B days of the record only.  train --days B: the fit part is
+        the out-of-fold forecasts of the fold models inside the budget (forecast_budget_oof_days<B>.npy); the form, the epoch
+        and the shift are chosen on the early-stop windows of the budget that have a forecast of Chronos-2, with STID of the
+        budget; output in neural_days<B>/.
+budget  --days B ...: the chosen selector of each budget on the common test windows, against T and the plain blends of
+        BUDGET_TEST.json (pilot.fmroute_budget).  No gate: the budget has no second held-out part.
 """
 from __future__ import annotations
 
@@ -36,6 +42,11 @@ EPOCHS, HIDDEN, EMBED, BATCH = 40, 128, 32, 32
 SPANS = (12, 288)                                   # rows of known labels that a recent error reads
 LINE = ("mean of the two forecasts", "one weight per city", "weights from recent errors")
 N_IN = 5 * HORIZON + 2 * len(SPANS) + len(SPANS) + 2 + 7
+DAYS = 0                                            # 0: the published split; B: a budget of the first B days (set by main)
+
+
+def ndir(ds: str) -> Path:
+    return root(ds) / ("neural" if not DAYS else f"neural_days{DAYS}")
 
 
 def root(ds: str) -> Path:
@@ -44,14 +55,14 @@ def root(ds: str) -> Path:
 
 def scale(ds: str):
     raw = load_raw(ds)[:, :, 0].astype(np.float64)
-    x = raw[: int(len(raw) * 0.7)]
+    x = raw[: int(288 * DAYS * 0.8) if DAYS else int(len(raw) * 0.7)]
     x = x[x != 0]
     return float(x.mean()), float(x.std())
 
 
 def train_part(ds: str, basicts: Path) -> dict:
     raw = load_raw(ds)[:, :, 0].astype(np.float32)
-    oof = np.load(root(ds) / "stid" / "forecast_train_oof.npy", mmap_mode="r")
+    oof = np.load(root(ds) / "stid" / ("forecast_train_oof.npy" if not DAYS else f"forecast_budget_oof_days{DAYS}.npy"), mmap_mode="r")
     teacher = Path("results/fmteacher") / f"{ds}_in12_out12" / "teacher"
     index, soft = np.load(teacher / "index_train.npy"), np.load(teacher / "soft_train.npy", mmap_mode="r")
     assert len(index) == len(oof), (len(index), len(oof))
@@ -61,6 +72,26 @@ def train_part(ds: str, basicts: Path) -> dict:
     dat = np.memmap(basicts / "datasets" / NAME[ds] / "data.dat", dtype="float32", mode="r", shape=tuple(desc["shape"]))
     y = raw[rows[:, None] + np.arange(HORIZON)[None]]
     return {"rows": rows, "y": y, "v": y != 0, "S": np.asarray(oof[win]), "C": np.asarray(soft[index[win]]),
+            "hist": raw[rows[:, None] + np.arange(-HORIZON, 0)[None]],
+            "tod": np.asarray(dat[rows, 0, 1], dtype=np.float64), "dow": np.asarray(dat[rows, 0, 2], dtype=np.float64)}
+
+
+def stop_part(ds: str, seed: int, basicts: Path) -> dict:
+    """The early-stop windows of the budget that have a forecast of Chronos-2, with STID of the budget of the seed."""
+    raw = load_raw(ds)[:, :, 0].astype(np.float32)
+    rows_b, fit_rows = 288 * DAYS, int(288 * DAYS * 0.8)
+    allw = np.arange(fit_rows - HORIZON, rows_b - 2 * HORIZON + 1)              # window i has its first target row at 12 + i
+    S = np.load(root(ds) / "stid" / f"forecast_stop_days{DAYS}_seed{seed}.npy")
+    assert len(S) == len(allw), (len(S), len(allw))
+    teacher = Path("results/fmteacher") / f"{ds}_in12_out12" / "teacher"
+    index, soft = np.load(teacher / "index_train.npy"), np.load(teacher / "soft_train.npy", mmap_mode="r")
+    has = index[allw] >= 0
+    win = allw[has]
+    rows = HORIZON + win
+    desc = json.load(open(basicts / "datasets" / NAME[ds] / "desc.json"))
+    dat = np.memmap(basicts / "datasets" / NAME[ds] / "data.dat", dtype="float32", mode="r", shape=tuple(desc["shape"]))
+    y = raw[rows[:, None] + np.arange(HORIZON)[None]]
+    return {"rows": rows, "y": y, "v": y != 0, "S": S[has], "C": np.asarray(soft[index[win]]),
             "hist": raw[rows[:, None] + np.arange(-HORIZON, 0)[None]],
             "tod": np.asarray(dat[rows, 0, 1], dtype=np.float64), "dow": np.asarray(dat[rows, 0, 2], dtype=np.float64)}
 
@@ -145,7 +176,7 @@ def halves(W: int):
 def cmd_train(args, basicts: Path) -> int:
     import torch
     ds, form, seed = args.dataset, args.form, args.seed
-    out = root(ds) / "neural" / f"{form}_s{seed}"
+    out = ndir(ds) / f"{form}_s{seed}"
     if (out / "log.json").exists():
         print(f"skip {ds} {form} seed {seed}")
         return 0
@@ -154,8 +185,8 @@ def cmd_train(args, basicts: Path) -> int:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     mean, std = scale(ds)
     tr = train_part(ds, basicts)
-    va = part(ds, "val", seed, basicts)
-    first, _ = halves(len(va["rows"]))
+    va = stop_part(ds, seed, basicts) if DAYS else part(ds, "val", seed, basicts)
+    first = slice(None) if DAYS else halves(len(va["rows"]))[0]
     Xv = inputs(va, mean, std)
     t = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(device)           # noqa: E731
     X = t(inputs(tr, mean, std))
@@ -163,7 +194,7 @@ def cmd_train(args, basicts: Path) -> int:
     v = v.bool()
     model = build(tr["y"].shape[2], form).to(device)
     opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
-    log = {"dataset": ds, "form": form, "seed": seed, "fit_windows": int(len(tr["rows"])), "sensors": int(tr["y"].shape[2]),
+    log = {"dataset": ds, "days": DAYS, "choice_windows": int(len(va["rows"])), "form": form, "seed": seed, "fit_windows": int(len(tr["rows"])), "sensors": int(tr["y"].shape[2]),
            "weights": int(sum(p.numel() for p in model.parameters())), "mean": mean, "std": std, "device": str(device), "epochs": []}
     t0 = time.time()
     for ep in range(1, EPOCHS + 1):
@@ -181,7 +212,7 @@ def cmd_train(args, basicts: Path) -> int:
     log["seconds"] = time.time() - t0
     (out / "log.json").write_text(json.dumps(log, indent=1))
     best = min(log["epochs"], key=lambda e: min(e["first_half"].values()))
-    print(f"run {ds} {form} seed {seed} seconds {log['seconds']:.0f} fit_windows {log['fit_windows']} best first-half MAE "
+    print(f"run {ds} days {DAYS} {form} seed {seed} seconds {log['seconds']:.0f} fit_windows {log['fit_windows']} best first-half MAE "
           f"{min(best['first_half'].values()):.4f} at epoch {best['epoch']}")
     return 0
 
@@ -190,7 +221,7 @@ def choose(ds: str) -> dict:
     """Per form: the epoch and the shift with the lowest first-half MAE, mean of the seeds.  Then the form with the lowest one."""
     forms = {}
     for form in FORMS:
-        logs = [json.loads((root(ds) / "neural" / f"{form}_s{s}" / "log.json").read_text()) for s in SEEDS]
+        logs = [json.loads((ndir(ds) / f"{form}_s{s}" / "log.json").read_text()) for s in SEEDS]
         grid = {(e, s): float(np.mean([lg["epochs"][e - 1]["first_half"][str(s)] for lg in logs])) for e in range(1, EPOCHS + 1) for s in SHIFTS}
         e, s = min(grid, key=grid.get)
         forms[form] = {"epoch": e, "shift": s, "first_half": grid[(e, s)], "seconds": [lg["seconds"] for lg in logs],
@@ -202,7 +233,7 @@ def stored_logits(ds: str, form: str, seed: int, epoch: int, d: dict) -> np.ndar
     import torch
     mean, std = scale(ds)
     model = build(d["y"].shape[2], form)
-    model.load_state_dict(torch.load(root(ds) / "neural" / f"{form}_s{seed}" / f"epoch{epoch:02d}.pt", map_location="cpu"))
+    model.load_state_dict(torch.load(ndir(ds) / f"{form}_s{seed}" / f"epoch{epoch:02d}.pt", map_location="cpu"))
     return logits_of(model, inputs(d, mean, std), torch.device("cpu"))
 
 
@@ -293,9 +324,62 @@ def cmd_test(args, basicts: Path) -> int:
     return 0
 
 
+def cmd_budget(args, basicts: Path) -> int:
+    global DAYS
+    plain = {c["dataset"]: c for c in json.loads(Path(args.budget_test).read_text())["cities"]}
+    L = ["# fmroute: the neural selector on a budget of days, on the common test windows", "",
+         "Masked MAE in mph, mean of the 12 steps, every valid target.  STID, its fold models and the selector read the first b days of",
+         "the record and nothing else of the city; the form, the epoch and the shift are chosen on the early-stop windows of the budget.",
+         "T is STID on the full training part.  P is the best plain blend of the budget (BUDGET_TEST.md).  A value is the mean ± the",
+         "standard deviation (ddof = 1) over 3 seeds; sigma_seed is that of T.", ""]
+    res, ok = [], {b: [] for b in args.days}
+    for ds in args.datasets:
+        T, sig = plain[ds]["T"], plain[ds]["sigma_seed"]
+        L += [f"## {ds}", "", f"T: {T:.4f}.  sigma_seed: {sig:.4f}.", "",
+              "| Days of data | stid | mean of the two forecasts | one weight per city | neural selector | form, epoch, shift | fit windows | choice windows | "
+              "selector against T | P minus selector, in sigma_seed | reaches T | below P by more than 2 sigma_seed |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for b in args.days:
+            DAYS = b
+            ch = choose(ds)
+            f = ch["chosen"]
+            c = ch["forms"][f]
+            r = plain[ds]["budgets"][str(b)]["rows"]
+            vals, per_form = [], {g: [] for g in FORMS}
+            for s in SEEDS:
+                d = dict(part(ds, "test", s, basicts))
+                S = np.load(root(ds) / "stid" / f"forecast_test_days{b}_seed{s}.npy")
+                d["S"] = S[len(S) - len(d["y"]):].astype(np.float64)
+                for g, cg in ch["forms"].items():
+                    per_form[g].append(mae_logits(stored_logits(ds, g, s, cg["epoch"], d), cg["shift"], d))
+                vals.append(per_form[f][-1])
+            P = min(float(np.mean(r[k])) for k in ("mean of the two forecasts", "one weight per city") if len(r[k]))
+            m = float(np.mean(vals))
+            reach, below = bool(m <= T), bool(P - m > 2 * sig)
+            ok[b].append(reach and below)
+            log = json.loads((ndir(ds) / f"{f}_s0" / "log.json").read_text())
+            res.append({"dataset": ds, "days": b, "choice": ch, "selector": vals, "every form": per_form, "P": P, "reaches T": reach, "below P": below})
+            L.append(f"| {b} | {cell(r['stid'])} | {cell(r['mean of the two forecasts'])} | {cell(r['one weight per city'])} | {cell(vals)} | "
+                     f"{f}, {c['epoch']}, {c['shift']:+.2f} | {c['fit_windows']} | {log['choice_windows']} | {100 * (m / T - 1):+.2f} % | {(P - m) / sig:+.1f} | {reach} | {below} |")
+        L += ["", "Every form with its own epoch and shift (the form is chosen on the budget; this table is not a choice):", "",
+              "| Days of data | " + " | ".join(FORMS) + " |", "|---|" + "---|" * len(FORMS)]
+        L += [f"| {x['days']} | " + " | ".join(cell(x["every form"][g]) for g in FORMS) + " |" for x in res if x["dataset"] == ds]
+        L.append("")
+    days = sorted(args.days)
+    verdict = "pass" if all(ok[days[0]]) else "weak pass" if len(days) > 1 and all(ok[days[1]]) else "stop"
+    L += [f"**Line: {verdict}.**", ""]
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(L))
+    out.with_suffix(".json").write_text(json.dumps({"line": verdict, "rows": res}, indent=1))
+    print("\n".join(L))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("train", "gate", "test"))
+    ap.add_argument("cmd", choices=("train", "gate", "test", "budget"))
+    ap.add_argument("--days", nargs="+", type=int, default=[0], help="train: one budget of days (0: the published split); budget: the budgets of the table")
+    ap.add_argument("--budget-test", default="results/fmroute/compare/BUDGET_TEST.json")
     ap.add_argument("--dataset", choices=sorted(NAME))
     ap.add_argument("--datasets", nargs="+", choices=sorted(NAME))
     ap.add_argument("--form", choices=sorted(FORMS))
@@ -307,7 +391,9 @@ def main(argv=None) -> int:
     ap.add_argument("--out")
     args = ap.parse_args(argv)
     basicts = Path(args.basicts or Path(os.environ["NAS_ROOT"]) / "BasicTS")
-    return {"train": cmd_train, "gate": cmd_gate, "test": cmd_test}[args.cmd](args, basicts)
+    global DAYS
+    DAYS = args.days[0] if args.cmd == "train" else 0
+    return {"train": cmd_train, "gate": cmd_gate, "test": cmd_test, "budget": cmd_budget}[args.cmd](args, basicts)
 
 
 if __name__ == "__main__":

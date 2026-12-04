@@ -70,6 +70,10 @@
 #   pilot/submit.sh fmbudget [ROOT] DATASET             -> STID under BasicTS on budgets of days of data, for fmroute
 #                                                          (pilot/fmroute_budget.sbatch): one job named fb_<DATASET> (JOB_NAME overrides),
 #                                                          3 h (TIME overrides); DAYS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
+#   pilot/submit.sh fmbudgetsel [ROOT] DATASET          -> the neural selector of fmroute on budgets of days
+#                                                          (pilot/fmroute_budget_neural.sbatch): fold models of STID inside the budget,
+#                                                          their out-of-fold forecasts, the trainings of the selector; one job named
+#                                                          fs_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); DAYS, FOLDS, FORMS, SEEDS
 #   pilot/submit.sh largestid [ROOT] DATASET            -> one full training of STID under BasicTS at a LargeST network, with its cost
 #                                                          (pilot/sensorsample_stid.sbatch): one job named ls_<DATASET> (JOB_NAME overrides),
 #                                                          8 h (TIME overrides); SEEDS and NAME select the runs; ROOT is unused
@@ -160,6 +164,8 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # FOLDS, FORMS and SEEDS: ALL carries them
   fmbudget) name=${JOB_NAME:-fb_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS and SEEDS: ALL carries them
+  fmbudgetsel) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget_neural.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLDS, FORMS and SEEDS: ALL carries them
   largestid) name=${JOB_NAME:-ls_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/sensorsample_stid_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/sensorsample_stid.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # SEEDS is a space list: ALL carries it
   largecost) name=${JOB_NAME:-lc_probe}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/largecost_${JOB_NAME:-probe}_%j.log"); script=pilot/largecost_probe.sbatch
@@ -168,7 +174,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (fmbudget | fmneural | weightmerge | weightjoint | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -194,6 +200,9 @@ elif [ "$mode" = patchstg ]; then
 elif [ "$mode" = largestid ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: the BasicTS dataset folder of $DATASET is missing (python -m pilot.sensorsample_data --write)"; exit 1; fi
+elif [ "$mode" = fmbudgetsel ]; then
+  if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+  if [ ! -s "results/fmteacher/${DATASET}_in12_out12/teacher/soft_train.npy" ] || [ ! -s "$ROOT/stid/forecast_stop_days30_seed0.npy" ]; then echo "refusing: the stored forecasts of Chronos-2 or of STID of the budget are missing"; exit 1; fi
 elif [ "$mode" = fmbudget ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
 elif [ "$mode" = fmneural ]; then

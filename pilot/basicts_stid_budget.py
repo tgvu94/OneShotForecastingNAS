@@ -5,6 +5,8 @@
 # four fifths of the budget.  Early-stop windows (the mode valid): the 12 target rows are inside the last fifth.  The scaler
 # reads the first four fifths.  No row after the budget is read before the test part; pilot/basicts_forecast.py --budget-days
 # writes the forecasts.
+#   BUDGET_FOLD  -1 (default: no held-out block) or the block of BUDGET_FOLDS (default 5) blocks of the first four fifths that
+#   the training does not read (Section 11.9 of the plan); a training window that touches the block leaves.
 import os
 import sys
 
@@ -25,6 +27,7 @@ DAYS = int(os.environ.get('BUDGET_DAYS', '7'))
 SEED = int(os.environ.get('BUDGET_SEED', '0'))
 ROWS = 288 * DAYS                                                # rows of the budget
 FIT_ROWS = int(ROWS * 0.8)                                       # rows of the training windows and of the scaler
+FOLD, FOLDS = int(os.environ.get('BUDGET_FOLD', '-1')), int(os.environ.get('BUDGET_FOLDS', '5'))
 
 regular_settings = get_regular_settings(DATA_NAME)
 desc = load_dataset_desc(DATA_NAME)
@@ -39,13 +42,17 @@ class BudgetDataset(TimeSeriesForecastingDataset):
     """The stock dataset; the modes train and valid read windows of the first `rows` rows of the record only."""
 
     def __init__(self, dataset_name, train_val_test_ratio, mode, input_len, output_len, memmap=False, overlap=False,
-                 logger=None, rows=0, fit_rows=0):
+                 logger=None, rows=0, fit_rows=0, fold=-1, folds=5):
         super().__init__(dataset_name, train_val_test_ratio, 'test' if mode == 'test' else 'train', input_len, output_len, memmap, overlap, logger)
         self.keep = None
         if mode != 'test':
             assert rows <= len(self.data), 'the budget is longer than the training part'
             i = np.arange(rows - input_len - output_len + 1)
             self.keep = i[i + input_len + output_len <= fit_rows] if mode == 'train' else i[i + input_len >= fit_rows]
+            if mode == 'train' and fold >= 0:
+                edges = np.linspace(0, fit_rows, folds + 1).astype(int)
+                b0, b1 = int(edges[fold]), int(edges[fold + 1])
+                self.keep = self.keep[(self.keep + input_len + output_len <= b0) | (self.keep >= b1)]
 
     def __len__(self):
         return len(self.keep) if self.keep is not None else super().__len__()
@@ -65,7 +72,7 @@ CFG.DATASET = EasyDict()
 CFG.DATASET.NAME = DATA_NAME
 CFG.DATASET.TYPE = BudgetDataset
 CFG.DATASET.PARAM = EasyDict({'dataset_name': DATA_NAME, 'train_val_test_ratio': TRAIN_VAL_TEST_RATIO,
-                              'input_len': INPUT_LEN, 'output_len': OUTPUT_LEN, 'rows': ROWS, 'fit_rows': FIT_ROWS})
+                              'input_len': INPUT_LEN, 'output_len': OUTPUT_LEN, 'rows': ROWS, 'fit_rows': FIT_ROWS, 'fold': FOLD, 'folds': FOLDS})
 
 CFG.SCALER = EasyDict()
 CFG.SCALER.TYPE = ZScoreScaler
@@ -90,7 +97,7 @@ CFG.METRICS.NULL_VAL = NULL_VAL
 
 CFG.TRAIN = EasyDict()
 CFG.TRAIN.NUM_EPOCHS = NUM_EPOCHS
-CFG.TRAIN.CKPT_SAVE_DIR = os.path.join('checkpoints', 'STID_budget', DATA_NAME, f'days{DAYS}_s{SEED}')
+CFG.TRAIN.CKPT_SAVE_DIR = os.path.join('checkpoints', 'STID_budget', DATA_NAME, (f'days{DAYS}_s{SEED}' if FOLD < 0 else f'days{DAYS}_fold{FOLD}of{FOLDS}_s{SEED}'))
 CFG.TRAIN.LOSS = masked_mae
 CFG.TRAIN.OPTIM = EasyDict()
 CFG.TRAIN.OPTIM.TYPE = "Adam"
