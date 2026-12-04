@@ -136,6 +136,25 @@ def main():
     lines.append('- The order `c64_mean` > `c64_prof0` > `s_prof0_r` holds at %d of %d periods (%s).' % (sum(v is True for v in order.values()), len(keys), ', '.join('%s %s' % kv for kv in order.items())))
     result['line'] = line
 
+    lines += ['', '## MAE of each arm, with no reference', '', 'Mean over the seeds of the calibrated H12 MAE: ours / the record (difference in percent). '
+              'The arm `same` is the reference of the ratios; a difference there moves every ratio.', '', '| Arm | ' + ' | '.join(keys) + ' |', '|---|' + '---|' * len(keys)]
+    absolute = {}
+    for study, arm in (('cold', 'same'), ('cold', 'stale5o')) + LINE + (('cold', 'c256_prof0'), ('budget', 'b2048_fit_emb')):
+        cells = []
+        for k in keys:
+            d, y = k.split(':')[0], int(k.split(':')[1])
+            mine = [rows_of(f, study, opt.cohort, opt.portion)[0].get(arm) for f in (ours(d, y, study, s) for s in opt.seeds) if f]
+            rec = [rows_of(record(d, y, study, s), study, opt.cohort, opt.portion)[0].get(arm) for s in opt.seeds]
+            mine, rec = [v for v in mine if v is not None], [v for v in rec if v is not None]
+            if mine and rec:
+                a, b = sum(mine) / len(mine), sum(rec) / len(rec)
+                absolute.setdefault(arm, {})[k] = dict(ours=a, record=b, percent=100 * (a / b - 1))
+                cells.append('%.3f / %.3f (%+.1f %%)' % (a, b, 100 * (a / b - 1)))
+            else:
+                cells.append('-')
+        lines.append('| %s | %s |' % (arm, ' | '.join(cells)))
+    result['absolute'] = absolute
+
     lines += ['', '## Room in accuracy', '', 'The ratio of `c64_prof0` (study `cold`) minus the ratio of `b2048_fit_emb` (study `budget`), against 2 pooled seed SD.', '']
     room = {}
     for k in keys:
