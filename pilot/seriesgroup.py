@@ -33,7 +33,7 @@ SIZES = (8, 32, 128)
 RANDOM_SEEDS = (0, 1, 2)
 RULES = ("graph", "corr", "resid")
 CORR_DAYS = 7
-TOKENS_PER_BATCH = 1_548_288          # series x context steps of one batch of grouped items (768 series at 2,016 steps)
+SERIES_PER_BATCH = 768                # series of one batch; a group larger than this sets the batch (the joint arm of a large city)
 
 
 def arm_names() -> list[str]:
@@ -172,7 +172,7 @@ def cmd_run(args) -> int:
         rows = rows[np.unique(np.linspace(0, len(rows) - 1, args.timing).astype(int))]
     ctx = 7 * 24 * 60 // CITY[args.dataset]["step_min"]
     largest = max(len(g) for g in groups)
-    bs = args.batch_size or max(largest, TOKENS_PER_BATCH // ctx)
+    bs = args.batch_size or max(largest, SERIES_PER_BATCH)
     per_call = max(1, bs // n_sensors)                     # windows per call of the pipeline
     out = root / ("timing" if timing else "arms") / args.arm
     out.mkdir(parents=True, exist_ok=True)
@@ -329,7 +329,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("groups"); p.add_argument("--dataset", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("run"); p.add_argument("--dataset", required=True); p.add_argument("--root", required=True)
-    p.add_argument("--arm", required=True, choices=arm_names()); p.add_argument("--stride", type=int, default=4)
+    p.add_argument("--arm", required=True, choices=arm_names()); p.add_argument("--stride", type=int, default=8)
     p.add_argument("--timing", type=int, default=0, help="a cost run on this many windows; no error is stored")
     p.add_argument("--model", default="amazon/chronos-2"); p.add_argument("--device", default="cuda")
     p.add_argument("--batch-size", type=int, default=None)

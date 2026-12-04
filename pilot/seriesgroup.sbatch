@@ -3,7 +3,7 @@
 # into groups that the model reads together (pilot/seriesgroup.py).  No training.
 # ROOT / DATASET come from the environment (pilot/submit.sh exports them).  ARMS is a space list of arm names (default: every arm
 # of $ROOT/data/groups.npz but joint, which needs the memory of a whole card at a large city).  STRIDE is the step between test
-# windows (default 4).  TIMING=n runs n windows per arm and stores the cost only, with no error.
+# windows (default 8).  TIMING=n runs n windows per arm and stores the cost only, with no error.
 # The run uses the chronos venv and the weights under HF_HOME, as pilot/fmroute_chronos.sbatch.
 # Output: $ROOT/arms/<arm>/{cells.npz,arm.json}, or $ROOT/timing/<arm>/timing.json.  Resumable: a finished arm is skipped and an
 # unfinished one continues from its partial file.
@@ -19,6 +19,6 @@ print(" ".join(a for a in arm_names() if a != "joint"))
 EOF
 )"
 for arm in ${ARMS:-$default_arms}; do
-  python -m pilot.seriesgroup run --dataset "$DATASET" --root "$ROOT" --arm "$arm" --stride "${STRIDE:-4}" ${TIMING:+--timing "$TIMING"} 2>&1 | grep -v -i "warn"
+  python -m pilot.seriesgroup run --dataset "$DATASET" --root "$ROOT" --arm "$arm" --stride "${STRIDE:-8}" ${TIMING:+--timing "$TIMING"} 2>&1 | grep -v -i "warn"
 done
 echo "seriesgroup job end $(date -Is)"
