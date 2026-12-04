@@ -73,6 +73,7 @@
 #                                                          (pilot/fmroute_budget.sbatch): one job named fb_<DATASET> (JOB_NAME overrides),
 #                                                          3 h (TIME overrides); DAYS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
 #   pilot/submit.sh fmbudgetsel [ROOT] DATASET          -> the neural selector of fmroute on budgets of days
+#   pilot/submit.sh flexst [ROOT]                       -> FlexST with its released code (pilot/flexst.sbatch): MODE, TRAIN, TEST, EPOCHS, KEEP
 #                                                          (pilot/fmroute_budget_neural.sbatch): fold models of STID inside the budget,
 #                                                          their out-of-fold forecasts, the trainings of the selector; one job named
 #                                                          fs_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); DAYS, FOLDS, FORMS, SEEDS
@@ -91,6 +92,9 @@
 #   pilot/submit.sh inputlength [ROOT]                  -> STID under BasicTS with a longer input (pilot/inputlength.sbatch): one job
 #                                                          named il (JOB_NAME overrides), 8 h (TIME overrides); DATASETS, LENGTHS and
 #                                                          SEEDS select the runs; ROOT defaults to results/inputlength
+#   pilot/submit.sh stdmae [ROOT]                       -> the downstream training of STD-MAE under BasicTS with the released encoders
+#                                                          (pilot/stdmae.sbatch): one job named sm (JOB_NAME overrides), 8 h (TIME
+#                                                          overrides); DATASETS, ARMS, SEEDS and STD_EPOCHS select the runs
 # Cluster: the resource flags come from $CC_CLUSTER.  Default (Nibi, Fir, Rorqual): one 3g.40gb slice of an H100, 8 CPUs, 32 GB,
 #   account def-rwpazzi_gpu.  trillium: one whole H100 (no slices there; 24 cores and the memory share come with the card),
 #   account def-rwpazzi; Trillium refuses --cpus-per-task, --mem and the slice string.  Submit there from the GPU login node, with
@@ -171,8 +175,13 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # FOLDS, FORMS and SEEDS: ALL carries them
   fmbudget) name=${JOB_NAME:-fb_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS and SEEDS: ALL carries them
+  flexst)  name=${JOB_NAME:-fx_${MODE:-pretrain}}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/flexst_${JOB_NAME:-${MODE:-pretrain}}_%j.log"); script=pilot/flexst.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # MODE, TRAIN, TEST, INPUT, EPOCHS, NUM_DAYS, MODEL, SEED, OUT_SUB, KEEP: ALL carries them
   fmbudgetsel) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget_neural.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLDS, FORMS and SEEDS: ALL carries them
+  stdmae)  [ "$ROOT" = results/stzero/pems04_h12 ] && ROOT=results/inputlength
+           name=${JOB_NAME:-sm}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/inputlength_${JOB_NAME:-sm}_%j.log"); script=pilot/stdmae.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, ARMS, SEEDS and STD_EPOCHS: ALL carries them
   inputlength) [ "$ROOT" = results/stzero/pems04_h12 ] && ROOT=results/inputlength
            name=${JOB_NAME:-il}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/inputlength_${JOB_NAME:-il}_%j.log"); script=pilot/inputlength.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, LENGTHS and SEEDS are space lists: ALL carries them
@@ -184,7 +193,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -207,12 +216,18 @@ elif [ "$mode" = largecost ]; then
 elif [ "$mode" = patchstg ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/PatchSTG/main.py" ] || [ ! -e "$NAS_ROOT/PatchSTG/data/CA/flowca.npz" ]; then echo "refusing: the PatchSTG tree or data/CA/flowca.npz is missing"; exit 1; fi
+elif [ "$mode" = stdmae ]; then
+  if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+  for d in ${DATASETS:-PEMS08}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ] || ! ls "$NAS_ROOT/STD-MAE/mask_save/TMAE_${d}_"*.pt >/dev/null 2>&1; then echo "refusing: BasicTS/datasets/$d/data.dat or the released encoders of $d are missing"; exit 1; fi; done
 elif [ "$mode" = inputlength ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   for d in ${DATASETS:-PEMS04 PEMS08}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS/datasets/$d/data.dat is missing"; exit 1; fi; done
 elif [ "$mode" = largestid ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: the BasicTS dataset folder of $DATASET is missing (python -m pilot.sensorsample_data --write)"; exit 1; fi
+elif [ "$mode" = flexst ]; then
+  if [ ! -s "$NAS_ROOT/FlexST/data/sd/sd.npz" ] || [ ! -s "$NAS_ROOT/FlexST/data/data/pems08.dat" ]; then echo "refusing: the upstream tree or its data files are missing (pilot/flexst_setup.sh, pilot.flexst_data)"; exit 1; fi
+  mkdir -p "$ROOT"
 elif [ "$mode" = fmbudgetsel ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "results/fmteacher/${DATASET}_in12_out12/teacher/soft_train.npy" ] || [ ! -s "$ROOT/stid/forecast_stop_days30_seed0.npy" ]; then echo "refusing: the stored forecasts of Chronos-2 or of STID of the budget are missing"; exit 1; fi
