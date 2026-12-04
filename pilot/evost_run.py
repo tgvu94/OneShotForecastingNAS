@@ -19,7 +19,9 @@ train      trains the STAEFormer checkpoint of each year and seed with the basel
 export     writes the maintenance bundles with the exporter of the upstream tree.
 maintain   runs the studies `maintenance` and `prompt` of the upstream tree for one period and each evaluation seed.
            The studies `closed` and `closed_budget` are ours (pilot/evost_closed.py): the closed-form update under the same
-           protocol, and the three actions at each history budget.
+           protocol, and the three actions at each history budget.  The study `cold` is the released driver
+           history_budget/e17_coldstart.py (the identity rules of a new sensor); it reads the graph bundle beside the bundle
+           when that file exists (bundles/gcn/, from `export_bundles.py graph`).
 
 Outputs: results/evost/<district>/train/<year>_s<seed>.json (seconds, epochs, peak memory, test errors),
 results/evost/<district>/data/ (checkpoints, logs, bundles; large), results/evost/<district>_<year>/<study>_s<seed>/ (the
@@ -250,7 +252,12 @@ def maintain(opt):
                 continue
             if target.exists():                       # the upstream drivers refuse an output folder that exists
                 shutil.rmtree(target)
-            driver = [str(Path(__file__).resolve().parent / 'evost_closed.py')] if study.startswith('closed') else [str(UP / 'experiments' / 'evost' / 'run.py'), study]
+            if study.startswith('closed'):
+                driver = [str(Path(__file__).resolve().parent / 'evost_closed.py')]
+            elif study == 'cold':                     # the arms of a new sensor at 64 and 256 windows; run.py has no entry for this driver
+                driver = [str(UP / 'experiments' / 'evost' / 'history_budget' / 'e17_coldstart.py')]
+            else:
+                driver = [str(UP / 'experiments' / 'evost' / 'run.py'), study]
             cmd = [sys.executable, '-u'] + driver + ['--bundle', str(bundle), '--seed', str(seed), '--out', str(target), '--device', opt.device] + (['--max-windows', str(opt.max_windows)] if opt.max_windows else [])
             began = time.time()
             code = subprocess.run(cmd, cwd=UP, env=dict(os.environ, EVOST_UPSTREAM=str(UP), EVOST_CLOSED_STUDY='budget' if study == 'closed_budget' else '')).returncode
