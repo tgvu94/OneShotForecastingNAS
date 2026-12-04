@@ -138,8 +138,9 @@ def build(fs, args, form, init, up):
     return wrapper, frozen
 
 
-def strict_budget(fs, windows, first=0):
-    """Replaces the training and the validation part of the released loader by parts of `windows` windows from window `first`."""
+def strict_budget(fs, windows, first=0, near=None):
+    """Replaces the training and the validation part of the released loader by parts of `windows` windows from window `first`.
+    `near` = (first window, count) adds a part for a read after the fit; it must end before the released validation part."""
     import torch
     mod = sys.modules[fs.load_data.__module__]
     released, info = mod.unify_data_format, {}
@@ -161,6 +162,9 @@ def strict_budget(fs, windows, first=0):
                                                batch_size=args.batch_size, shuffle=shuffle)
         info.update(budget_windows=windows, train_windows=n_train, budget_val_windows=n_val, record_steps=windows + L + H - 1,
                     first_step=first, released_val=[(name, released_val)])
+        if near:
+            assert near[0] >= first + windows and near[0] + near[1] + L + H - 1 <= int((data.shape[0] - L - H + 1) * 0.7), "the near part leaves the training split"
+            info.update(near_first=near[0], near_windows=near[1], near=[(name, part(near[0], near[0] + near[1], False))])
         return part(first, first + n_train, True), part(first + n_train, first + windows, False), test, scaler
     mod.unify_data_format = strict
     return info, lambda: setattr(mod, "unify_data_format", released)
@@ -182,7 +186,7 @@ def evaluate(fs, wrapper, loaders, adj_dict, args):
     return {"mae": float(mae), "rmse": float(rmse), "mape": float(mape), "windows": int(len(y))}
 
 
-def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_weights=False, days=0, start=(), tag=None, first=0):
+def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_weights=False, days=0, start=(), tag=None, first=0, near_days=0, near_after=0):
     import torch
     import torch.nn as nn
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
@@ -197,7 +201,10 @@ def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_we
             all_windows = json.load(f)["shape"][0] - args.in_steps - args.out_steps + 1
         args.train_ratio = windows / all_windows     # the released training part covers the budget (it gives the scaler only)
         share = args.train_ratio / 0.7
-        budget, restore = strict_budget(fs, windows, first)
+        spd, near = CITIES[city][1], None
+        if near_days:                                # the windows that read no step of the record of a budget of `near_after` days
+            near = (first + int(round(near_after * spd)) + args.in_steps + args.out_steps - 1, int(round(near_days * spd)))
+        budget, restore = strict_budget(fs, windows, first, near)
     try:
         with contextlib.redirect_stdout(io.StringIO()) as buf:
             trainset_loader, valset_loader, testset_loader, scaler_dict, adj_dict = fs.load_data(args.dataset_list, args)
@@ -222,7 +229,7 @@ def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_we
     if start:
         rec["start_mean_of"] = [str(f).format(seed=seed) for f in start]
     if days:
-        rec.update(days=days, **{k: v for k, v in budget.items() if k != "released_val"})
+        rec.update(days=days, **{k: v for k, v in budget.items() if k not in ("released_val", "near")})
     if form != "C8":
         loss = [fs.MaskedMAELoss(), nn.L1Loss() if form == "C7" else nn.HuberLoss()]
         optimizer = torch.optim.Adam([p for p in wrapper.parameters() if p.requires_grad], lr=args.lr,
@@ -251,6 +258,8 @@ def run_one(fs, up, city, form, init, share, seed, max_epochs, out_file, save_we
         rec["val_budget"] = evaluate(fs, wrapper, valset_loader, adj_dict, args)
     rec["val"] = evaluate(fs, wrapper, budget["released_val"] if days else valset_loader, adj_dict, args)
     rec["test"] = evaluate(fs, wrapper, testset_loader, adj_dict, args)
+    if budget.get("near"):
+        rec["near"] = evaluate(fs, wrapper, budget["near"], adj_dict, args)
     rec["eval_seconds"] = time.time() - t2
     if device.type == "cuda":
         rec["peak_gpu_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
@@ -273,6 +282,8 @@ def main(argv=None):
     ap.add_argument("--max-epochs", type=int, default=None)
     ap.add_argument("--days", type=float, default=0, help="the strict budget: the first days of windows hold the training and the validation part")
     ap.add_argument("--from-step", type=int, default=0, help="with --days: the step of the record where the budget starts")
+    ap.add_argument("--near-days", type=float, default=0, help="with --days: also read the error on this count of days of windows after the budget")
+    ap.add_argument("--near-after-days", type=float, default=0, help="the near part starts after the record of a budget of this count of days (default: --days)")
     ap.add_argument("--start-mean", nargs="+", default=[], help="weight files of fits of other cities; the fit starts at their mean")
     ap.add_argument("--start-tag", default="merged", help="the name of the start in the file name when --start-mean is given")
     ap.add_argument("--save-weights", action="store_true", help="keep the weights of the pre-trained part after the fit, next to the json")
@@ -285,13 +296,13 @@ def main(argv=None):
     for seed in args.seeds:
         for form in args.forms:
             size = f"days{args.days:g}" if args.days else f"share{args.share:g}"
-            assert args.days or not args.from_step, "--from-step needs --days"
+            assert args.days or not (args.from_step or args.near_days), "--from-step and --near-days need --days"
             size += f"_from{args.from_step}" if args.from_step else ""
             f = out / f"{form}_{args.start_tag if args.start_mean else args.init}_{size}_seed{seed}.json"
             if f.exists():
                 print(f"skip {f.name}"); continue
             run_one(fs, up, args.city, form, args.init, args.share, seed, args.max_epochs, f, args.save_weights,
-                    args.days, start, args.start_tag, args.from_step)
+                    args.days, start, args.start_tag, args.from_step, args.near_days, args.near_after_days or args.days)
     return 0
 
 
