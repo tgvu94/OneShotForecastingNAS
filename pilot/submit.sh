@@ -86,6 +86,9 @@
 #   pilot/submit.sh distilts [ROOT]                     -> the reproduction of DistilTS at ETTh1 with its released code (pilot/distilts.sbatch):
 #                                                          one job named distilts (JOB_NAME overrides), 8 h (TIME overrides); SETTINGS,
 #                                                          ALPHAS, SEEDS select the runs; DATASET and HORIZON are unused
+#   pilot/submit.sh inputlength [ROOT]                  -> STID under BasicTS with a longer input (pilot/inputlength.sbatch): one job
+#                                                          named il (JOB_NAME overrides), 8 h (TIME overrides); DATASETS, LENGTHS and
+#                                                          SEEDS select the runs; ROOT defaults to results/inputlength
 # Cluster: the resource flags come from $CC_CLUSTER.  Default (Nibi, Fir, Rorqual): one 3g.40gb slice of an H100, 8 CPUs, 32 GB,
 #   account def-rwpazzi_gpu.  trillium: one whole H100 (no slices there; 24 cores and the memory share come with the card),
 #   account def-rwpazzi; Trillium refuses --cpus-per-task, --mem and the slice string.  Submit there from the GPU login node, with
@@ -166,6 +169,9 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS and SEEDS: ALL carries them
   fmbudgetsel) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget_neural.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLDS, FORMS and SEEDS: ALL carries them
+  inputlength) [ "$ROOT" = results/stzero/pems04_h12 ] && ROOT=results/inputlength
+           name=${JOB_NAME:-il}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/inputlength_${JOB_NAME:-il}_%j.log"); script=pilot/inputlength.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, LENGTHS and SEEDS are space lists: ALL carries them
   largestid) name=${JOB_NAME:-ls_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/sensorsample_stid_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/sensorsample_stid.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # SEEDS is a space list: ALL carries it
   largecost) name=${JOB_NAME:-lc_probe}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/largecost_${JOB_NAME:-probe}_%j.log"); script=pilot/largecost_probe.sbatch
@@ -197,6 +203,9 @@ elif [ "$mode" = largecost ]; then
 elif [ "$mode" = patchstg ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/PatchSTG/main.py" ] || [ ! -e "$NAS_ROOT/PatchSTG/data/CA/flowca.npz" ]; then echo "refusing: the PatchSTG tree or data/CA/flowca.npz is missing"; exit 1; fi
+elif [ "$mode" = inputlength ]; then
+  if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+  for d in ${DATASETS:-PEMS04 PEMS08}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS/datasets/$d/data.dat is missing"; exit 1; fi; done
 elif [ "$mode" = largestid ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: the BasicTS dataset folder of $DATASET is missing (python -m pilot.sensorsample_data --write)"; exit 1; fi
