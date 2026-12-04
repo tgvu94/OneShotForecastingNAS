@@ -1,5 +1,6 @@
-"""The identity of a sensor that was added to the network: the curve of the released rules over the history, and the
-ceiling of a combination of established identities (Survey/experiments/newsensor-plan.md, Section 4.3).
+"""The identity of a sensor that was added to the network: the curve of the released rules over the history, the
+ceiling of a combination of established identities, and the identity in closed form (Survey/experiments/
+newsensor-plan.md, Sections 4.2 to 4.4).
 
 It runs under the protocol of the released driver history_budget/e17_coldstart.py of EvoST (same bundle, same calibrator,
 same stream) and adds arms only.  Called by `python -m pilot.evost_run maintain --studies newsensor`:
@@ -9,7 +10,8 @@ same stream) and adds arms only.  Called by `python -m pilot.evost_run maintain 
 Environment:
   EVOST_UPSTREAM        the upstream tree (default: ../EvoST beside this repository)
   NEWSENSOR_HISTORIES   the histories of the curve in windows (default "0,64,256,512,1024,2048")
-  NEWSENSOR_PARTS       a space list of `curve` and `oracle` (default: both)
+  NEWSENSOR_PARTS       a space list of `curve`, `oracle` and `method` (default: `curve oracle`; the study name
+                        `newsensor_method` of the runner sets `method`)
 
 Arms, with h the history of a new sensor in windows (its calibrator reads those h windows only):
   same, stale5o         the checkpoint of the target year, and the old checkpoint with its own table
@@ -22,11 +24,22 @@ Arms, with h the history of a new sensor in windows (its calibrator reads those 
                         (weights >= 0, sum 1; least squares over the 12 x 80 values of a row), calibrator history 64
   c64_proja             the same with no limit on the count of donors
 The three oracle arms differ in the table only, so their difference is the effect of the identity.
+
+Part `method`: an identity in closed form, with no pass through the model.
+  c<h>_ser              h in 64, 256, 1024.  Each new row is a combination of at most 20 established rows.  The weights
+                        (>= 0, sum 1) come from a least-squares fit of the raw series of the new sensor, from its arrival
+                        on, on the raw series of its 100 nearest established sensors (the distance of the rule `prof0`).
+  c0_stat               zero history.  A kernel ridge map from the static data of a sensor (position, sensor type,
+                        freeway and direction; bundles/static/<name>.npz of pilot/newsensor_static.py) to its identity,
+                        fit on the established sensors.  The kernel and the ridge weight come from the leave-one-out
+                        error over the established sensors.  A new sensor with no static data gets the mean row.
+  Baselines in the same run: c0_mean, c0_geo0, c64_mean and c<h>_prof0.
 """
 import json
 import os
 from pathlib import Path
 import sys
+import time
 
 UP = Path(os.environ.get('EVOST_UPSTREAM') or Path(__file__).resolve().parents[2] / 'EvoST')
 sys.path.insert(0, str(UP / 'experiments' / 'evost' / 'history_budget'))
@@ -44,6 +57,8 @@ HISTORIES = tuple(int(v) for v in os.environ.get('NEWSENSOR_HISTORIES', '0,64,25
 PARTS = tuple(os.environ.get('NEWSENSOR_PARTS', 'curve oracle').split())
 TARGET, ORACLE_H, DONORS = (e16.FULL, 'pinit'), 64, 20
 ORACLE = ('tgt', 'proj', 'proja')
+METHOD, METHOD_H, CANDIDATES = ('ser', 'stat'), (64, 256, 1024), 100
+STATIC_GRID = dict(sigma_km=(1., 3., 10., 30.), other_type=(0., .3, 1.), other_road=(.3, 1.), offset=(0., .1), ridge=(1e-3, 1e-2, 1e-1, 1., 10.))
 
 
 def simplex(v, allowed=None):
@@ -81,7 +96,122 @@ def combine(target, donors, limit=None, steps=2000):
     return w
 
 
+def combine_each(gram, cross, limit=None, allowed=None, steps=2000):
+    """As `combine`, with its own donors for each row: gram [u, c, c], cross [u, c] -> weights [u, c]."""
+    step = 1. / torch.linalg.eigvalsh(gram)[:, -1:].clamp_min(1e-12)
+
+    def solve(ok):
+        w = simplex(torch.full_like(cross, 1. / cross.shape[1]), ok)
+        z, a = w.clone(), 1.
+        for _ in range(steps):
+            new = simplex(z - step * (torch.bmm(z[:, None], gram)[:, 0] - cross), ok)
+            b = (1 + (1 + 4 * a * a) ** .5) / 2
+            z, w, a = new + (a - 1) / b * (new - w), new, b
+        return w
+
+    w = solve(allowed)
+    if limit is not None and limit < cross.shape[1]:
+        top = torch.zeros_like(w, dtype=torch.bool).scatter_(1, w.topk(limit, dim=1).indices, True)
+        w = solve(top if allowed is None else top & allowed)
+    return w
+
+
 class NewSensorBundle(c17.ColdBundle):
+    def series_weights(self, h, device):
+        """Positions inside K [new sensors, c] and weights [new sensors, c] from the raw series from the arrival on."""
+        key = ('ser', h)
+        if key not in self._anchor:
+            began = time.time()
+            K, U = (v.cpu().numpy() for v in self.split(device))
+            raw = np.asarray(self.z['raw_train'], np.float64)[self.arrival(h):]          # only rows from the arrival on are read
+            fin = np.isfinite(raw)
+            v = np.where(fin, raw, 0.)
+            a, ma, b, mb = v[:, U].T, fin[:, U].T.astype(np.float64), v[:, K].T, fin[:, K].T.astype(np.float64)
+            both = ma @ mb.T
+            dist = ((a ** 2) @ mb.T + ma @ (b ** 2).T - 2 * a @ b.T) / np.maximum(both, 1.)   # the distance of the released rule `prof0`
+            dist[both < .2 * raw.shape[0]] = np.inf
+            dist[:, mb.mean(1) < .2] = np.inf
+            c = min(CANDIDATES, len(K))
+            cand = np.argsort(dist, axis=1, kind='stable')[:, :c]
+            ok = np.isfinite(np.take_along_axis(dist, cand, 1))
+            blind = ok.sum(1) < min(e10.K, len(K))                                   # as in the release: no usable observation
+            weights, residual = np.zeros((len(U), c)), np.full(len(U), np.nan)
+            bt = torch.as_tensor(b, device=device)
+            for s in range(0, len(U), 64):
+                rows = np.flatnonzero(~blind[s:s + 64]) + s
+                if not len(rows):
+                    continue
+                t, m = torch.as_tensor(a[rows], device=device), torch.as_tensor(ma[rows], device=device)
+                d = bt[torch.as_tensor(cand[rows], device=device)] * m[:, None]      # [rows, c, times]; times that the new sensor did not observe count nothing
+                scale = (t ** 2).sum(1).clamp_min(1e-12)[:, None]
+                w = combine_each(torch.bmm(d, d.transpose(1, 2)) / scale[:, :, None], torch.bmm(d, t[:, :, None])[:, :, 0] / scale,
+                                 DONORS, torch.as_tensor(ok[rows], device=device))
+                fit = torch.bmm(w[:, None], d)[:, 0]
+                centre = t - (t.sum(1) / m.sum(1).clamp_min(1))[:, None] * m
+                weights[rows] = w.cpu().numpy()
+                residual[rows] = ((fit - t).norm(dim=1) / centre.norm(dim=1).clamp_min(1e-12)).cpu().numpy()
+            if blind.any():                                                          # the donors of the released rule (random for such a sensor), equal weights
+                A = self.anchors(h, device)['prof'][blind]
+                cand[blind, :A.shape[1]], weights[blind] = A, 0.
+                weights[blind, :A.shape[1]] = 1. / A.shape[1]
+            assert np.allclose(weights.sum(1), 1., atol=1e-6) and (weights >= 0).all()
+            self.info['series@%d' % h] = dict(rows_read=int(raw.shape[0]), candidates=int(c), donors_limit=DONORS, donors_used_mean=float((weights > 1e-6).sum(1).mean()),
+                                              largest_weight_mean=float(weights.max(1).mean()), series_relative_residual_mean=float(np.nanmean(residual)),
+                                              new_sensors_without_observations=int(blind.sum()), seconds=time.time() - began)
+            self._anchor[key] = (torch.as_tensor(cand, device=device), torch.as_tensor(weights, device=device))
+        return self._anchor[key]
+
+    def static_rows(self, device):
+        """Rows [12, new sensors, 80] from a kernel ridge map of the static data, fit on the established sensors."""
+        if 'stat' not in self._anchor:
+            began = time.time()
+            K, U = (v.cpu().numpy() for v in self.split(device))
+            z = np.load(self.path.parent.parent / 'static' / self.path.name)
+            assert [str(s) for s in z['sensor_ids']] == [str(s) for s in self.z['sensor_ids']]
+            has = z['found'] & np.isfinite(z['lat']) & np.isfinite(z['lon'])
+            lat0, lon0 = np.nanmean(z['lat'][has]), np.nanmean(z['lon'][has])
+            xy = np.stack([(z['lon'] - lon0) * 111.32 * np.cos(np.deg2rad(lat0)), (z['lat'] - lat0) * 110.57], 1)   # kilometres
+            kind = np.unique(z['type'], return_inverse=True)[1]
+            road = np.unique(np.char.add(np.char.add(z['fwy'], '|'), z['dir']), return_inverse=True)[1]
+            fit, new = K[has[K]], U[has[U]]
+            ek = self.mature(device).double()
+            mean = ek.mean(1, keepdim=True)
+            y = (ek - mean)[:, torch.as_tensor(has[K], device=device)].permute(1, 0, 2).reshape(len(fit), -1)   # [fit sensors, 12 x 80]
+            T = lambda v: torch.as_tensor(v, device=device)
+
+            def kernel(p, q, sigma, other_type, other_road, offset):
+                d2 = ((T(xy[p])[:, None] - T(xy[q])[None]) ** 2).sum(2)
+                same = lambda code, low: torch.where(T(code[p])[:, None] == T(code[q])[None], 1., low)
+                return same(kind, other_type) * same(road, other_road) * (torch.exp(-d2 / (2 * sigma * sigma)) + offset)
+
+            best, total = None, float((y ** 2).sum())
+            for sigma in STATIC_GRID['sigma_km']:
+                for other_type in STATIC_GRID['other_type']:
+                    for other_road in STATIC_GRID['other_road']:
+                        for offset in STATIC_GRID['offset']:
+                            lam, vec = torch.linalg.eigh(kernel(fit, fit, sigma, other_type, other_road, offset))
+                            lam, proj = lam.clamp_min(0), vec.T @ y
+                            for ridge in STATIC_GRID['ridge']:
+                                shrink = lam / (lam + ridge)
+                                left = y - vec @ (shrink[:, None] * proj)
+                                loo = left / (1 - (vec ** 2 * shrink[None]).sum(1)).clamp_min(1e-6)[:, None]
+                                score = float((loo ** 2).sum()) / total               # 1 = the error of the mean row
+                                if best is None or score < best[0]:
+                                    best = (score, dict(sigma_km=sigma, other_type=other_type, other_road=other_road, offset=offset, ridge=ridge))
+            c = best[1]
+            args = (c['sigma_km'], c['other_type'], c['other_road'], c['offset'])
+            gram = kernel(fit, fit, *args)
+            alpha = torch.linalg.solve(gram + c['ridge'] * torch.eye(len(fit), device=device, dtype=gram.dtype), y)
+            rows = mean.expand(-1, len(U), -1).clone()
+            if len(new):
+                out = (kernel(new, fit, *args) @ alpha).reshape(len(new), ek.shape[0], ek.shape[2]).permute(1, 0, 2)
+                rows[:, torch.as_tensor(has[U], device=device)] += out
+            self.info['static'] = dict(established_with_static=int(len(fit)), established=int(len(K)), new_with_static=int(len(new)), new=int(len(U)),
+                                       new_by_first_snapshot=int(z['first_seen'][U].sum()), leave_one_out_relative_error=best[0], chosen=c,
+                                       grid={k: list(v) for k, v in STATIC_GRID.items()}, seconds=time.time() - began)
+            self._anchor['stat'] = rows.float().contiguous()
+        return self._anchor['stat']
+
     def anchors(self, h, device):
         if h:
             return super().anchors(h, device)
@@ -97,9 +227,23 @@ class NewSensorBundle(c17.ColdBundle):
         return self._anchor[h]
 
     def cold_table(self, h, scheme, device):
+        key = (h, scheme)
+        if scheme in METHOD:
+            if key not in self._cold:
+                K, U = self.split(device)
+                ek = self.mature(device)
+                full = torch.empty(ek.shape[0], self.n, ek.shape[2], device=device)
+                full[:, K] = ek
+                if scheme == 'ser':
+                    cand, w = self.series_weights(h, device)
+                    full[:, U] = (ek[:, cand].double() * w[None, :, :, None]).sum(2).to(ek.dtype)
+                else:
+                    full[:, U] = self.static_rows(device)
+                assert bool(torch.isfinite(full).all())
+                self._cold[key] = full.contiguous()
+            return self._cold[key]
         if scheme not in ORACLE:
             return super().cold_table(h, scheme, device)
-        key = (h, scheme)
         if key not in self._cold:
             K, U = self.split(device)
             full = super().cold_table(TARGET[0], TARGET[1], device).clone()
@@ -142,6 +286,12 @@ def arms_of(B, seed):
         names = {a['name'] for a in arms}
         arms += [cold(ORACLE_H, s) for s in ('same', 'prof0') if 'c%d_%s' % (ORACLE_H, s) not in names]
         arms += [cold(ORACLE_H, s) for s in ORACLE]
+    if 'method' in PARTS:
+        static = (B.path.parent.parent / 'static' / B.path.name).exists()
+        B.info['static_bundle'] = static
+        wanted = [(0, 'mean'), (0, 'geo0'), (0, 'stat'), (64, 'mean')] + [(h, s) for h in METHOD_H for s in ('prof0', 'ser')]
+        names = {a['name'] for a in arms}
+        arms += [cold(h, s) for h, s in wanted if 'c%d_%s' % (h, s) not in names and (geo or s != 'geo0') and (static or s != 'stat')]
     return arms
 
 
