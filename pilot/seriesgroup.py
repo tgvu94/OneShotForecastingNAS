@@ -3,7 +3,8 @@
 Chronos-2 attends across the series of one item.  An arm of this experiment is a partition of the sensors of a city into groups;
 every group of a window is one item, so a sensor is forecast once per window, with the sensors of its group as the other variates.
 ``alone`` is the partition into single sensors and ``joint`` is the partition with one group; the other arms have groups of k
-sensors, made at random (a seed), from the road graph, or from the correlation of the first week of the training split.  Every arm
+sensors, made at random (a seed), from the road graph, from the correlation of the first week of the training split (``corr``),
+or from the correlation of that week after the mean daily profile of each sensor is removed (``resid``).  Every arm
 runs through one code path, on the same windows, with the context of fmroute (one week, a raw 0 is a missing value).
 
     python -m pilot.seriesgroup groups --dataset metrla --out results/seriesgroup/metrla_h12/data
@@ -30,6 +31,7 @@ from pilot.fmroute import CITY, HORIZON, WINDOW, load_raw, split_rows, window_vi
 
 SIZES = (8, 32, 128)
 RANDOM_SEEDS = (0, 1, 2)
+RULES = ("graph", "corr", "resid")
 CORR_DAYS = 7
 TOKENS_PER_BATCH = 1_548_288          # series x context steps of one batch of grouped items (768 series at 2,016 steps)
 
@@ -37,7 +39,7 @@ TOKENS_PER_BATCH = 1_548_288          # series x context steps of one batch of g
 def arm_names() -> list[str]:
     names = ["alone", "joint"]
     for k in SIZES:
-        names += [f"random_k{k}_s{s}" for s in RANDOM_SEEDS] + [f"graph_k{k}", f"corr_k{k}"]
+        names += [f"random_k{k}_s{s}" for s in RANDOM_SEEDS] + [f"{rule}_k{k}" for rule in RULES]
     return names
 
 
@@ -51,14 +53,28 @@ def graph_similarity(dataset: str) -> np.ndarray:
     return s
 
 
-def corr_similarity(dataset: str, raw: np.ndarray | None = None, days: int = CORR_DAYS) -> np.ndarray:
+def corr_similarity(dataset: str, raw: np.ndarray | None = None, days: int = CORR_DAYS, residual: bool = False) -> np.ndarray:
     """Pearson correlation between the sensors on the first ``days`` days of the record (inside the training split), negative
-    values set to 0, zero diagonal.  A missing value (raw 0) takes the mean of its sensor."""
+    values set to 0, zero diagonal.  A missing value (raw 0) takes the mean of its sensor.  ``residual``: the mean of each
+    sensor at each time of the day over these days is removed first, so the correlation reads the events that two sensors
+    share and not the daily cycle that every sensor has."""
     raw = load_raw(dataset) if raw is None else raw
-    n = days * 24 * 60 // CITY[dataset]["step_min"]
+    per_day = 24 * 60 // CITY[dataset]["step_min"]
+    n = days * per_day
     x = raw[:n, :, 0].astype(np.float64)
     x[~np.isfinite(x) | (x == 0)] = np.nan
-    mu = np.nanmean(x, axis=0)
+    if residual:
+        with np.errstate(invalid="ignore"):
+            import warnings
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                profile = np.nanmean(x.reshape(days, per_day, -1), axis=0)          # [time of day, sensors]
+        x = x - np.tile(profile, (days, 1))
+    with np.errstate(invalid="ignore"):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)
+            mu = np.nanmean(x, axis=0)
     mu = np.where(np.isfinite(mu), mu, 0.0)
     x = np.where(np.isnan(x), mu[None, :], x) - mu[None, :]
     sd = np.sqrt((x ** 2).sum(0))
@@ -111,7 +127,8 @@ def within_share(sim: np.ndarray, gid: np.ndarray) -> float:
 def cmd_groups(args) -> int:
     raw = load_raw(args.dataset)
     n = raw.shape[1]
-    sims = {"graph": graph_similarity(args.dataset), "corr": corr_similarity(args.dataset, raw)}
+    sims = {"graph": graph_similarity(args.dataset), "corr": corr_similarity(args.dataset, raw),
+            "resid": corr_similarity(args.dataset, raw, residual=True)}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     parts = {"alone": np.arange(n, dtype=np.int32), "joint": np.zeros(n, dtype=np.int32)}
@@ -126,8 +143,7 @@ def cmd_groups(args) -> int:
     for name, gid in parts.items():
         sizes = np.bincount(gid)
         info["arms"][name] = {"groups": int(len(sizes)), "largest": int(sizes.max()), "smallest": int(sizes.min()),
-                              "graph_within": round(within_share(sims["graph"], gid), 4),
-                              "corr_within": round(within_share(sims["corr"], gid), 4)}
+                              **{f"{r}_within": round(within_share(sims[r], gid), 4) for r in RULES}}
     (out / "groups.json").write_text(json.dumps(info, indent=2))
     print(json.dumps(info))
     return 0
@@ -264,7 +280,7 @@ def city_table(root: Path) -> dict:
             continue
         r = np.array([_mae(arms[d]) for d in draws])
         row = {"random_mean": float(r.mean()), "random_min": float(r.min()), "random_max": float(r.max()), "random_range": float(r.max() - r.min())}
-        for rule in ("graph", "corr"):
+        for rule in RULES:
             name = f"{rule}_k{k}"
             if name not in arms:
                 continue
@@ -294,7 +310,7 @@ def cmd_table(args) -> int:
         lines += ["", "| k | Random: mean (min to max) | Range | Rule | MAE | Gain over random | Line A | 95 % interval, first draw minus rule | Rule minus joint | Rule minus alone |",
                   "|---|---|---|---|---|---|---|---|---|---|"]
         for k, row in c["sizes"].items():
-            for rule in ("graph", "corr"):
+            for rule in RULES:
                 if rule not in row:
                     continue
                 r = row[rule]
