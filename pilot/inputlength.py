@@ -87,7 +87,7 @@ def table(a):
         best = [r["seconds_to_best"] for r in rs if "seconds_to_best" in r]
         cells = [d, str(L), str(len(rs)), str(rs[0]["train_windows"]), ms([r["valid"]["MAE"] for r in rs]),
                  ms([r["test"]["MAE"] for r in rs])]
-        cells += [f"{np.mean([r[test][k] for r in rs]):.3f}" for k in ("MAE_h3", "MAE_h6", "MAE_h12")]
+        cells += [f"{np.mean([r['test'][k] for r in rs]):.3f}" for k in ("MAE_h3", "MAE_h6", "MAE_h12")]
         cells += [f"{np.mean(sec):.0f}" if sec else "", f"{np.mean(best):.0f}" if best else ""]
         lines.append("| " + " | ".join(cells) + " |")
     text = "\n".join(lines) + "\n"
