@@ -52,6 +52,8 @@
 #                                                          one job named weightmerge (JOB_NAME overrides), 3 h (TIME overrides); DATASETS and SEEDS select the runs, SUB, SETS, ALPHAS, DRAWS and NOSUM the readings; ROOT and DATASET are unused
 #   pilot/submit.sh weightjoint [ROOT]                  -> one fit on the few-shot data of the other cities of the pool together, read at each target (pilot/weightmerge_joint.sbatch):
 #                                                          one job named weightjoint (JOB_NAME overrides), 4 h (TIME overrides); DATASETS, POOL and SEEDS select the runs; ROOT and DATASET are unused
+#   pilot/submit.sh weightrule [ROOT]                   -> rules that select or weight the fitted models of other cities from the first days of each target (pilot/weightmerge_rule.sbatch):
+#                                                          one job named weightrule (JOB_NAME overrides), 4 h (TIME overrides); DATASETS, POOL, SEEDS and BUDGETS select the runs; ROOT and DATASET are unused
 #   pilot/submit.sh weightbudget [ROOT]                 -> fits under a strict budget of days from the released weights and from the merged model (pilot/weightmerge_budget.sbatch):
 #                                                          one job named weightbudget (JOB_NAME overrides), 8 h (TIME overrides); DATASETS, POOL, BUDGETS, SEEDS and SUB select the runs; ROOT and DATASET are unused
 #   pilot/submit.sh tsnnforms [ROOT] DATASET            -> hand forms that add the graph neighbours to TSNN (pilot/tsnn_forms.sbatch): one job
@@ -149,6 +151,8 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, SEEDS, SUB, SETS, ALPHAS, DRAWS, NOSUM: ALL carries them
   weightjoint) name=${JOB_NAME:-weightjoint}; extra=(--time=${TIME:-04:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightjoint_%j.log"); script=pilot/weightmerge_joint.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, POOL, SEEDS: ALL carries them
+  weightrule) name=${JOB_NAME:-weightrule}; extra=(--time=${TIME:-04:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightrule_%j.log"); script=pilot/weightmerge_rule.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, POOL, SEEDS, BUDGETS: ALL carries them
   weightbudget) name=${JOB_NAME:-weightbudget}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightbudget_%j.log"); script=pilot/weightmerge_budget.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, POOL, BUDGETS, SEEDS, SUB: ALL carries them
   tsnnforms) name=${JOB_NAME:-tsnnf_$DATASET}; extra=(--time=${TIME:-04:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnnforms_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn_forms.sbatch
@@ -180,7 +184,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -222,7 +226,7 @@ elif [ "$mode" = fmstudent ]; then
   if [ ! -s "$ROOT/teacher/soft_train.npy" ]; then echo "refusing: $ROOT/teacher/soft_train.npy is missing (pilot/submit.sh fmteacher, then pull-results)"; exit 1; fi
 elif [ "$mode" = autoctspp ]; then
   if [ ! -s "$NAS_ROOT/AutoCTS_plusplus/NAS_Net/AHC/AHC_param/AHC_0.pth" ]; then echo "refusing: the upstream tree is missing (pilot/autoctspp_setup.sh)"; exit 1; fi
-elif [ "$mode" = weightmerge ] || [ "$mode" = weightbudget ] || [ "$mode" = weightjoint ]; then
+elif [ "$mode" = weightmerge ] || [ "$mode" = weightbudget ] || [ "$mode" = weightjoint ] || [ "$mode" = weightrule ]; then
   if [ ! -s "$NAS_ROOT/CompactST/checkpoint/stmixer.pt" ]; then echo "refusing: the upstream tree is missing (pilot/compactst_setup.sh)"; exit 1; fi
 elif [ "$mode" = compactst ]; then
   if [ ! -s "$NAS_ROOT/CompactST/checkpoint/stmixer.pt" ]; then echo "refusing: the upstream tree is missing (pilot/compactst_setup.sh)"; exit 1; fi
