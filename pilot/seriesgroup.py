@@ -8,6 +8,7 @@ or from the correlation of that week after the mean daily profile of each sensor
 runs through one code path, on the same windows, with the context of fmroute (one week, a raw 0 is a missing value).
 
     python -m pilot.seriesgroup groups --dataset metrla --out results/seriesgroup/metrla_h12/data
+    python -m pilot.seriesgroup near   --dataset metrla --out results/seriesgroup/metrla_h12/data
     python -m pilot.seriesgroup run    --dataset metrla --root results/seriesgroup/metrla_h12 --arm graph_k8 [--timing 30]
     python -m pilot.seriesgroup table  --roots results/seriesgroup/*_h12 --out results/seriesgroup/compare
 
@@ -33,6 +34,7 @@ SIZES = (8, 32, 128)
 RANDOM_SEEDS = (0, 1, 2)
 RULES = ("graph", "corr", "resid")
 CORR_DAYS = 7
+NEAR_SIZE = 8                         # sensors of one item in the form with one group per target sensor
 SERIES_PER_BATCH = 768                # series of one batch; a group larger than this sets the batch (the joint arm of a large city)
 
 
@@ -41,6 +43,12 @@ def arm_names() -> list[str]:
     for k in SIZES:
         names += [f"random_k{k}_s{s}" for s in RANDOM_SEEDS] + [f"{rule}_k{k}" for rule in RULES]
     return names
+
+
+def near_names() -> list[str]:
+    """Arms of the form with one group per target sensor: the target and its NEAR_SIZE - 1 companions are one item, and only the
+    forecast of the target is kept.  The companions are random (a seed) or the most similar sensors under a rule."""
+    return [f"near_random_k{NEAR_SIZE}_s{s}" for s in RANDOM_SEEDS] + [f"near_{rule}_k{NEAR_SIZE}" for rule in RULES]
 
 
 # ---- similarity matrices ------------------------------------------------------------------------------------------------------
@@ -124,6 +132,46 @@ def within_share(sim: np.ndarray, gid: np.ndarray) -> float:
     return float(sim[same].sum() / max(sim.sum(), 1e-12))
 
 
+def nearest(sim: np.ndarray, k: int, seed: int = 0) -> np.ndarray:
+    """[sensors, k] for every target sensor: itself, then its k - 1 most similar sensors.  Ties (a sensor with fewer than k - 1
+    graph neighbours) are broken by the similarity over two hops, then by a fixed random order."""
+    n = len(sim)
+    two = sim @ sim
+    score = sim + 1e-3 * two / max(two.max(), 1e-12) + 1e-9 * np.random.default_rng(seed).random((n, n))
+    score[np.arange(n), np.arange(n)] = -np.inf
+    order = np.argsort(-score, axis=1)[:, :k - 1]
+    return np.concatenate([np.arange(n)[:, None], order], axis=1).astype(np.int32)
+
+
+def nearest_random(n: int, k: int, seed: int) -> np.ndarray:
+    rng = np.random.default_rng(1000 + seed)
+    out = np.empty((n, k), dtype=np.int32)
+    for i in range(n):
+        out[i, 0] = i
+        out[i, 1:] = rng.choice(np.delete(np.arange(n), i), size=k - 1, replace=False)
+    return out
+
+
+def cmd_near(args) -> int:
+    """Writes data/near.npz: one int32 array [sensors, NEAR_SIZE] per near arm; column 0 is the target sensor."""
+    raw = load_raw(args.dataset)
+    n = raw.shape[1]
+    sims = {"graph": graph_similarity(args.dataset), "corr": corr_similarity(args.dataset, raw),
+            "resid": corr_similarity(args.dataset, raw, residual=True)}
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    arms = {f"near_random_k{NEAR_SIZE}_s{s}": nearest_random(n, NEAR_SIZE, s) for s in RANDOM_SEEDS}
+    arms.update({f"near_{rule}_k{NEAR_SIZE}": nearest(sim, NEAR_SIZE) for rule, sim in sims.items()})
+    np.savez_compressed(out / "near.npz", **arms)
+    info = {"dataset": args.dataset, "sensors": int(n), "size": NEAR_SIZE, "arms": {}}
+    for name, m in arms.items():       # mean similarity between a target and its companions, under each rule
+        info["arms"][name] = {f"{r}_to_companions": round(float(np.mean([sims[r][i, m[i, 1:]].mean() for i in range(n)])), 4) for r in RULES}
+        info["arms"][name]["graph_companions_with_an_edge"] = round(float(np.mean([(sims["graph"][i, m[i, 1:]] > 0).mean() for i in range(n)])), 4)
+    (out / "near.json").write_text(json.dumps(info, indent=2))
+    print(json.dumps(info))
+    return 0
+
+
 def cmd_groups(args) -> int:
     raw = load_raw(args.dataset)
     n = raw.shape[1]
@@ -160,8 +208,12 @@ def cmd_run(args) -> int:
     from chronos import Chronos2Pipeline
 
     root = Path(args.root)
-    gid = np.load(root / "data" / "groups.npz")[args.arm]
-    groups = [np.flatnonzero(gid == g) for g in range(int(gid.max()) + 1)]
+    near = args.arm.startswith("near_")        # one item per target sensor; only the forecast of the target (variate 0) is kept
+    if near:
+        groups = list(np.load(root / "data" / "near.npz")[args.arm])
+    else:
+        gid = np.load(root / "data" / "groups.npz")[args.arm]
+        groups = [np.flatnonzero(gid == g) for g in range(int(gid.max()) + 1)]
     raw = load_raw(args.dataset)
     series = raw[:, :, 0].astype(np.float32)
     series[~np.isfinite(series) | (series == 0)] = np.nan
@@ -173,7 +225,7 @@ def cmd_run(args) -> int:
     ctx = 7 * 24 * 60 // CITY[args.dataset]["step_min"]
     largest = max(len(g) for g in groups)
     bs = args.batch_size or max(largest, SERIES_PER_BATCH)
-    per_call = max(1, bs // n_sensors)                     # windows per call of the pipeline
+    per_call = max(1, bs // sum(len(g) for g in groups))                     # windows per call of the pipeline
     out = root / ("timing" if timing else "arms") / args.arm
     out.mkdir(parents=True, exist_ok=True)
     final, partial = out / "cells.npz", out / "partial.npz"
@@ -211,7 +263,10 @@ def cmd_run(args) -> int:
         q, _ = pipe.predict_quantiles(items, prediction_length=HORIZON, quantile_levels=[0.5], batch_size=bs)
         f = np.empty((b - a, HORIZON, n_sensors), dtype=np.float32)
         for i, t in enumerate(q):                                                        # item i: [variates, horizon, 1]
-            f[i // len(groups), :, groups[i % len(groups)]] = t[..., 0].float().cpu().numpy()
+            if near:
+                f[i // len(groups), :, groups[i % len(groups)][0]] = t[0, :, 0].float().cpu().numpy()
+            else:
+                f[i // len(groups), :, groups[i % len(groups)]] = t[..., 0].float().cpu().numpy()
         y = window_view(raw[:, :, 0], rows[a:b]).astype(np.float32)
         valid = np.isfinite(y) & (y != 0)
         err = np.where(valid, np.abs(f - y), 0.0)
@@ -265,8 +320,8 @@ def paired_interval(a, b, blocks: np.ndarray, draws: int = 2000, seed: int = 0) 
 
 
 def city_table(root: Path) -> dict:
-    arms = {p.parent.name: np.load(p) for p in sorted((root / "arms").glob("*/cells.npz"))}
-    meta = {p.parent.name: json.loads(p.read_text()) for p in sorted((root / "arms").glob("*/arm.json"))}
+    arms = {p.parent.name: np.load(p) for p in sorted((root / "arms").glob("*/cells.npz")) if not p.parent.name.startswith("near_")}
+    meta = {p.parent.name: json.loads(p.read_text()) for p in sorted((root / "arms").glob("*/arm.json")) if not p.parent.name.startswith("near_")}
     dataset = next(iter(meta.values()))["dataset"]
     blocks = _day_blocks(next(iter(arms.values()))["first_target_rows"], dataset)
     ginfo = json.loads((root / "data" / "groups.json").read_text())["arms"]
@@ -302,11 +357,67 @@ def city_table(root: Path) -> dict:
     return res
 
 
+def near_table(root: Path) -> dict | None:
+    """The near arms of one root against the stored arms, on the windows that the near arms have (a subset of the stored ones)."""
+    near = {p.parent.name: np.load(p) for p in sorted((root / "arms").glob("near_*/cells.npz"))}
+    if not near:
+        return None
+    meta = {n: json.loads((root / "arms" / n / "arm.json").read_text()) for n in near}
+    dataset = next(iter(meta.values()))["dataset"]
+    rows = next(iter(near.values()))["first_target_rows"]
+    assert all(np.array_equal(c["first_target_rows"], rows) for c in near.values())
+
+    def cut(name: str):
+        c = np.load(root / "arms" / name / "cells.npz")
+        idx = np.searchsorted(c["first_target_rows"], rows)
+        assert np.array_equal(c["first_target_rows"][idx], rows), name
+        return {"sums": c["sums"][idx], "counts": c["counts"][idx]}
+
+    refs = ["alone", "joint"] + [f"random_k{NEAR_SIZE}_s{s}" for s in RANDOM_SEEDS] + [f"{r}_k{NEAR_SIZE}" for r in RULES]
+    arms = {**{n: cut(n) for n in refs if (root / "arms" / n / "cells.npz").exists()}, **near}
+    blocks = _day_blocks(rows, dataset)
+    draws = [f"near_random_k{NEAR_SIZE}_s{s}" for s in RANDOM_SEEDS]
+    r = np.array([_mae(arms[d]) for d in draws])
+    res = {"dataset": dataset, "windows": int(len(rows)), "mae": {n: _mae(c) for n, c in arms.items()},
+           "cost": {n: {"seconds_per_window": meta[n]["seconds_per_window"], "peak_mem_gb": meta[n]["peak_mem_gb"], "gpu": meta[n]["gpu"]} for n in near},
+           "near_random_mean": float(r.mean()), "near_random_range": float(r.max() - r.min()), "rules": {}}
+    for rule in RULES:
+        name = f"near_{rule}_k{NEAR_SIZE}"
+        if name not in arms:
+            continue
+        row = {"mae": _mae(arms[name]), "gain_over_near_random": float(r.mean()) - _mae(arms[name])}
+        for label, other in (("near_random_first_draw", draws[0]), ("partition_of_the_rule", f"{rule}_k{NEAR_SIZE}"), ("joint", "joint"), ("alone", "alone")):
+            row[f"minus_{label}"] = {"diff": _mae(arms[name]) - _mae(arms[other]), "interval": list(paired_interval(arms[name], arms[other], blocks))}
+        res["rules"][rule] = row
+    res["near_random_first_draw_minus_partition_random_first_draw"] = {
+        "diff": _mae(arms[draws[0]]) - _mae(arms[f"random_k{NEAR_SIZE}_s0"]),
+        "interval": list(paired_interval(arms[draws[0]], arms[f"random_k{NEAR_SIZE}_s0"], blocks))}
+    return res
+
+
+def near_lines(c: dict) -> list[str]:
+    f = lambda d: f"{d['diff']:+.4f} ({d['interval'][0]:+.4f} to {d['interval'][1]:+.4f})"
+    lines = [f"### {c['dataset']}: one group per target sensor, k = {NEAR_SIZE}, {c['windows']} windows", "",
+             "MAE on these windows. A difference is given with its 95 % interval over days.", "", "| Arm | MAE |", "|---|---|"]
+    lines += [f"| `{n}` | {m:.4f} |" for n, m in c["mae"].items()]
+    lines += ["", f"Random companions: mean {c['near_random_mean']:.4f}, range {c['near_random_range']:.4f}.", "",
+              "| Rule | MAE | Gain over random companions | Rule minus first random draw | Rule minus its partition | Rule minus joint | Rule minus alone |",
+              "|---|---|---|---|---|---|---|"]
+    for rule, r in c["rules"].items():
+        lines.append(f"| {rule} | {r['mae']:.4f} | {r['gain_over_near_random']:+.4f} | {f(r['minus_near_random_first_draw'])} | "
+                     f"{f(r['minus_partition_of_the_rule'])} | {f(r['minus_joint'])} | {f(r['minus_alone'])} |")
+    lines += ["", f"Random companions minus random partition (first draws): {f(c['near_random_first_draw_minus_partition_random_first_draw'])}.", "",
+              "| Arm | Seconds per window | Peak memory (GB) | GPU |", "|---|---|---|---|"]
+    lines += [f"| `{n}` | {v['seconds_per_window']} | {v['peak_mem_gb']} | {v['gpu']} |" for n, v in c["cost"].items()]
+    return lines + [""]
+
+
 def cmd_table(args) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     cities = [city_table(Path(r)) for r in args.roots]
-    (out / "seriesgroup.json").write_text(json.dumps(cities, indent=2))
+    nears = [t for t in (near_table(Path(r)) for r in args.roots) if t]
+    (out / "seriesgroup.json").write_text(json.dumps(cities + nears, indent=2))
     lines = ["# seriesgroup: MAE of frozen Chronos-2 by the group that each sensor is read with", "",
              "Test windows of fmroute at the stride of each root, h = 12, mean of 12 steps, raw unit, zero mask.", ""]
     for c in cities:
@@ -335,6 +446,8 @@ def cmd_table(args) -> int:
             s = c["joint_mae_per_step"]
             lines += ["", f"`joint`, MAE at steps 3, 6 and 12: {s[2]:.3f}, {s[5]:.3f}, {s[11]:.3f}."]
         lines.append("")
+    for t in nears:
+        lines += near_lines(t)
     (out / "SERIESGROUP.md").write_text("\n".join(lines))
     print("\n".join(lines))
     return 0
@@ -345,13 +458,14 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("groups"); p.add_argument("--dataset", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("run"); p.add_argument("--dataset", required=True); p.add_argument("--root", required=True)
-    p.add_argument("--arm", required=True, choices=arm_names()); p.add_argument("--stride", type=int, default=8)
+    p.add_argument("--arm", required=True, choices=arm_names() + near_names()); p.add_argument("--stride", type=int, default=8)
     p.add_argument("--timing", type=int, default=0, help="a cost run on this many windows; no error is stored")
     p.add_argument("--model", default="amazon/chronos-2"); p.add_argument("--device", default="cuda")
     p.add_argument("--batch-size", type=int, default=None)
+    p = sub.add_parser("near"); p.add_argument("--dataset", required=True); p.add_argument("--out", required=True)
     p = sub.add_parser("table"); p.add_argument("--roots", nargs="+", required=True); p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
-    return {"groups": cmd_groups, "run": cmd_run, "table": cmd_table}[args.cmd](args)
+    return {"groups": cmd_groups, "near": cmd_near, "run": cmd_run, "table": cmd_table}[args.cmd](args)
 
 
 if __name__ == "__main__":
