@@ -39,15 +39,31 @@ Line B at pems04: C is +0.55 % against T: **no room**.
 | STID on 7 days (3 seeds) | 7 | 18.947 ± 0.448 | +33.43 % |
 | STID on 14 days (3 seeds) | 14 | 16.328 ± 0.021 | +14.99 % |
 | STID on 28 days (3 seeds) | 28 | 15.176 ± 0.052 | +6.87 % |
-| Frozen weights of the oracle: STID on the full training part, this plan (3 seeds) | 37.2 | 14.210 ± 0.029 | +0.07 % |
-| Oracle: the embedding table alone on 1 days, frozen weights of the full training part (3 seeds) | 1 | 17.319 ± 0.399 | +21.96 % |
-| Oracle: the embedding table alone on 3 days, frozen weights of the full training part (3 seeds) | 3 | 16.387 ± 0.042 | +15.40 % |
-| Oracle: the embedding table alone on 7 days, frozen weights of the full training part (3 seeds) | 7 | 15.808 ± 0.159 | +11.32 % |
-| Oracle: the embedding table alone on 14 days, frozen weights of the full training part (3 seeds) | 14 | 15.120 ± 0.138 | +6.48 % |
-| Oracle: the embedding table alone on 28 days, frozen weights of the full training part (3 seeds) | 28 | 14.616 ± 0.063 | +2.93 % |
-| Oracle: the embedding table alone on 35 days, frozen weights of the full training part (3 seeds) | 35 | 14.371 ± 0.015 | +1.21 % |
+| Frozen weights of the oracle, clustering regulariser: STID on the full training part (3 seeds) | 37.2 | 14.168 ± 0.006 | -0.23 % |
+| Oracle, clustering regulariser: the embedding table alone on 1 days (3 seeds) | 1 | 17.093 ± 0.235 | +20.37 % |
+| Oracle, clustering regulariser: the embedding table alone on 3 days (3 seeds) | 3 | 16.193 ± 0.102 | +14.04 % |
+| Oracle, clustering regulariser: the embedding table alone on 7 days (3 seeds) | 7 | 15.653 ± 0.119 | +10.23 % |
+| Oracle, clustering regulariser: the embedding table alone on 14 days (3 seeds) | 14 | 15.111 ± 0.177 | +6.41 % |
+| Oracle, clustering regulariser: the embedding table alone on 28 days (3 seeds) | 28 | 14.639 ± 0.103 | +3.09 % |
+| Frozen weights of the oracle, no regulariser: STID on the full training part (3 seeds) | 37.2 | 14.210 ± 0.029 | +0.07 % |
+| Oracle, no regulariser: the embedding table alone on 1 days (3 seeds) | 1 | 17.319 ± 0.399 | +21.96 % |
+| Oracle, no regulariser: the embedding table alone on 3 days (3 seeds) | 3 | 16.387 ± 0.042 | +15.40 % |
+| Oracle, no regulariser: the embedding table alone on 7 days (3 seeds) | 7 | 15.808 ± 0.159 | +11.32 % |
+| Oracle, no regulariser: the embedding table alone on 14 days (3 seeds) | 14 | 15.120 ± 0.138 | +6.48 % |
+| Oracle, no regulariser: the embedding table alone on 28 days (3 seeds) | 28 | 14.616 ± 0.063 | +2.93 % |
+| Oracle, no regulariser: the embedding table alone on 35 days (3 seeds) | 35 | 14.371 ± 0.015 | +1.21 % |
+| Frozen weights of the oracle, variational regulariser: STID on the full training part (3 seeds) | 37.2 | 14.406 ± 0.028 | +1.45 % |
+| Oracle, variational regulariser: the embedding table alone on 1 days (3 seeds) | 1 | 15.084 ± 0.062 | +6.22 % |
+| Oracle, variational regulariser: the embedding table alone on 3 days (3 seeds) | 3 | 14.848 ± 0.032 | +4.56 % |
+| Oracle, variational regulariser: the embedding table alone on 7 days (3 seeds) | 7 | 14.809 ± 0.032 | +4.29 % |
+| Oracle, variational regulariser: the embedding table alone on 14 days (3 seeds) | 14 | 14.611 ± 0.037 | +2.90 % |
+| Oracle, variational regulariser: the embedding table alone on 28 days (3 seeds) | 28 | 14.467 ± 0.030 | +1.88 % |
 
-Line O at pems08: the oracle at 14 days against C (14.594): **no case**.
+Line O at pems08, regulariser clu: the oracle at 14 days or less against C (14.594): **no case**.
+
+Line O at pems08, regulariser none: the oracle at 14 days or less against C (14.594): **no case**.
+
+Line O at pems08, regulariser var: the oracle at 14 days or less against C (14.594): **no case**.
 
 Line A at pems08: R at 2 weeks is 15.21, C is 14.594: **behind the frozen model**.
 Line B at pems08: C is +2.78 % against T: **room**.
