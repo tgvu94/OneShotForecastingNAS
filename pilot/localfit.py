@@ -139,6 +139,8 @@ def cmd_embed(args) -> int:
                 state = state["model_state_dict"] if "model_state_dict" in state else state
                 if "table" in state:                                    # a run with a regulariser: the table (the mean) is the embedding
                     state = {("node_emb" if k == "table" else k): x for k, x in state.items() if k not in ("log_var", "centroids", "scores")}
+                if "node_emb" not in state:                             # shared weights of other cities: no table of this city
+                    state = {**state, "node_emb": torch.zeros(N, 32)}
                 def forecast_error(st):
                     model.load_state_dict(st)
                     model.eval()
@@ -198,17 +200,27 @@ def cmd_table(args) -> int:
             j = json.load(open(f))
             em.setdefault((j.get("reg", "none"), j["days"]), []).append(j["mae"])
         o_read = {}
+        m_read = "stop"
         for reg, b in sorted(em):
             a = np.array(em[(reg, b)])
             sd = a.std(ddof=1) if len(a) > 1 else 0.0
-            name = {"none": "no regulariser", "var": "variational regulariser", "varlow": "variational regulariser with 0.01 KL", "clu": "clustering regulariser"}[reg]
+            name = {"none": "no regulariser", "var": "variational regulariser", "varlow": "variational regulariser with 0.01 KL", "clu": "clustering regulariser",
+                    "shared": "variational regulariser with 0.01 KL"}[reg]
             row = f"Oracle, {name}: the embedding table alone on {b} days" if b else f"Frozen weights of the oracle, {name}: STID on the full training part"
-            lines.append(f"| {row} ({len(a)} seeds) | {b if b else FULL_DAYS[city]} | {a.mean():.3f} ± {sd:.3f} | {100 * (a.mean() / t - 1):+.2f} % |")
+            if reg == "shared":
+                row = (f"Shared weights of other cities, {name}: the embedding table alone on {b} days" if b
+                       else f"Shared weights of other cities, {name}: a table of zeros, no fit")
+            lines.append(f"| {row} ({len(a)} seeds) | {b if (b or reg == 'shared') else FULL_DAYS[city]} | {a.mean():.3f} ± {sd:.3f} | {100 * (a.mean() / t - 1):+.2f} % |")
+            if reg == "shared" and 0 < b <= 14 and c is not None and a.mean() < c - 2 * sd and b in by and a.mean() < np.mean(by[b]):
+                m_read = "pass"
             if 0 < b <= 14 and c is not None and a.mean() < c - 2 * sd:
                 o_read[reg] = "case"
             elif b == 14 and c is not None:
                 o_read.setdefault(reg, "no case")
         lines.append("")
+        if "shared" in o_read:
+            del o_read["shared"]
+            lines += [f"Line M at {city}: the fit on shared weights of other cities at 14 days or less against C ({c:.3f}) and against STID on the same days: **{m_read}**.", ""]
         for reg in sorted(o_read):
             lines += [f"Line O at {city}, regulariser {reg}: the oracle at 14 days or less against C ({c:.3f}): **{o_read[reg]}**.", ""]
         if c is not None:
@@ -234,7 +246,7 @@ def main(argv=None) -> int:
     p.add_argument("--datasets", nargs="+", required=True, choices=sorted(CITY))
     p.add_argument("--days", nargs="+", type=int, required=True)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
-    p.add_argument("--regs", nargs="+", default=["none"], choices=["none", "var", "varlow", "clu"])
+    p.add_argument("--regs", nargs="+", default=["none"], choices=["none", "var", "varlow", "clu", "shared"])
     p.add_argument("--out", required=True)
     p = sub.add_parser("chronos")
     p.add_argument("--dataset", required=True)

@@ -12,6 +12,7 @@
 #                       the training reads a sample and adds 0.05 * KL to N(0, I) after 5 epochs.  The fit has a new table from
 #                       U(-1/sqrt(d), 1/sqrt(d)) and no regulariser.
 #                  varlow: var with 0.01 * KL.
+#                  shared: the fit of var, on a base of pilot/localfit_shared.py (one STID of other cities, 0.01 * KL); EMBED_DAYS > 0 only.
 #                  clu: 10 centroids and one score per sensor and centroid; the loss adds weight * mean distance between a
 #                       sensor and its centroid (Gumbel softmax, temperature 1 times 0.97 per epoch), weight 0.5 with
 #                       EMBED_DAYS=0 after 5 epochs.  The fit keeps the centroids frozen, has a new table and new scores, weight 10.
@@ -93,8 +94,8 @@ class STIDReg(STID):
         super().__init__(**kw)
         n, d = self.node_emb.shape
         del self.node_emb
-        self.beta = 0.01 if reg == 'varlow' else 0.05
-        reg = 'var' if reg == 'varlow' else reg
+        self.beta = 0.05 if reg == 'var' else 0.01
+        reg = 'var' if reg in ('varlow', 'shared') else reg
         self.reg, self.fit, bound = reg, bool(base), 1.0 / math.sqrt(d)
         self.table = torch.nn.Parameter(torch.empty(n, d).uniform_(-bound, bound))
         if reg == 'var' and not base:

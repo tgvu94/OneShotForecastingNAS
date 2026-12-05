@@ -6,6 +6,8 @@
 #   3. The error of each best checkpoint on the test part (pilot/localfit.py embed) into ROOT/<city>_h12/embed/.
 # ROOT (results/localfit) comes from the environment.  DATASETS, DAYS, SEEDS and REGS (space lists; REGS of none, var, varlow, clu:
 # the regulariser of the embedding space, default none) select the runs.  A run with its
+# With REGS=shared the frozen weights are one STID of the cities SOURCES (default PEMS03 PEMS04 PEMS07; pilot/localfit_shared.py),
+# and DATASETS names the new city of the fit.  A run with its
 # last checkpoint is skipped, so a killed job is submitted again.
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
 repo="$SLURM_SUBMIT_DIR"
@@ -25,7 +27,11 @@ for name in ${DATASETS:-PEMS08}; do
       if [ $b != 0 ] && [ -z "$base" ]; then echo "FAILED $name reg $r days $b seed $s: no frozen weights"; continue; fi
       rm -rf "$dir"
       t0=$(date +%s)
+      if [ $r = shared ] && [ $b = 0 ]; then
+        python "$repo/pilot/localfit_shared.py" --sources ${SOURCES:-PEMS03 PEMS04 PEMS07} --seed $s --out $dir/run 2>&1 | tail -15
+      else
       EMBED_DATASET=$name EMBED_DAYS=$b EMBED_SEED=$s EMBED_BASE=$base EMBED_REG=$r python experiments/train.py -c baselines/STID/embed_fit.py -g 0 2>&1 | grep -E "Error|error|Traceback" | tail -5
+      fi
       if ! ls $dir/*/$last >/dev/null 2>&1; then echo "FAILED $name reg $r days $b seed $s: no last checkpoint"; continue; fi
       echo "embedfit $name reg $r days $b seed $s elapsed $(( $(date +%s) - t0 )) s"
     done

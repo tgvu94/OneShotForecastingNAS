@@ -76,7 +76,7 @@
 #                                                          FOLDS, FORMS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
 #   pilot/submit.sh localembed [ROOT]                   -> STID on the full training part, then the fit of the embedding table alone on budgets of days with
 #                                                          these weights frozen (pilot/localfit_embed.sbatch): one job named localembed, 3 h (TIME overrides);
-#                                                          DATASETS (default PEMS08), DAYS, SEEDS and REGS (none, var, varlow, clu) select the runs; ROOT is results/localfit; DATASET is unused
+#                                                          DATASETS (default PEMS08), DAYS, SEEDS and REGS (none, var, varlow, clu, shared; with shared, SOURCES names the cities of the frozen weights) select the runs; ROOT is results/localfit; DATASET is unused
 #   pilot/submit.sh localfit [ROOT]                     -> STID under BasicTS on budgets of days at flow cities, with its error on the test part
 #                                                          (pilot/localfit_stid.sbatch): one job named localfit (JOB_NAME overrides), 3 h (TIME overrides);
 #                                                          DATASETS (BasicTS folder names), DAYS and SEEDS select the runs; ROOT is results/localfit; DATASET is unused
@@ -241,7 +241,7 @@ elif [ "$mode" = fmteacher ]; then
   mkdir -p "$ROOT"
 elif [ "$mode" = localfit ] || [ "$mode" = localembed ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
-  for d in ${DATASETS:-PEMS04 PEMS08}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS dataset folder $d missing"; exit 1; fi; done
+  for d in ${DATASETS:-PEMS04 PEMS08} $([[ " ${REGS:-} " == *" shared "* ]] && echo ${SOURCES:-PEMS03 PEMS04 PEMS07}); do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS dataset folder $d missing"; exit 1; fi; done
   mkdir -p "$ROOT"
 elif [ "$mode" = largecost ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
@@ -254,7 +254,7 @@ elif [ "$mode" = stdmae ]; then
   for d in ${DATASETS:-PEMS08}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ] || ! ls "$NAS_ROOT/STD-MAE/mask_save/TMAE_${d}_"*.pt >/dev/null 2>&1; then echo "refusing: BasicTS/datasets/$d/data.dat or the released encoders of $d are missing"; exit 1; fi; done
 elif [ "$mode" = inputlength ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
-  for d in ${DATASETS:-PEMS04 PEMS08}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS/datasets/$d/data.dat is missing"; exit 1; fi; done
+  for d in ${DATASETS:-PEMS04 PEMS08} $([[ " ${REGS:-} " == *" shared "* ]] && echo ${SOURCES:-PEMS03 PEMS04 PEMS07}); do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS/datasets/$d/data.dat is missing"; exit 1; fi; done
 elif [ "$mode" = largestid ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: the BasicTS dataset folder of $DATASET is missing (python -m pilot.sensorsample_data --write)"; exit 1; fi
