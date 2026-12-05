@@ -39,6 +39,15 @@ Line B at pems04: C is +0.55 % against T: **no room**.
 | STID on 7 days (3 seeds) | 7 | 18.947 ± 0.448 | +33.43 % |
 | STID on 14 days (3 seeds) | 14 | 16.328 ± 0.021 | +14.99 % |
 | STID on 28 days (3 seeds) | 28 | 15.176 ± 0.052 | +6.87 % |
+| Frozen weights of the oracle: STID on the full training part, this plan (3 seeds) | 37.2 | 14.210 ± 0.029 | +0.07 % |
+| Oracle: the embedding table alone on 1 days, frozen weights of the full training part (3 seeds) | 1 | 17.319 ± 0.399 | +21.96 % |
+| Oracle: the embedding table alone on 3 days, frozen weights of the full training part (3 seeds) | 3 | 16.387 ± 0.042 | +15.40 % |
+| Oracle: the embedding table alone on 7 days, frozen weights of the full training part (3 seeds) | 7 | 15.808 ± 0.159 | +11.32 % |
+| Oracle: the embedding table alone on 14 days, frozen weights of the full training part (3 seeds) | 14 | 15.120 ± 0.138 | +6.48 % |
+| Oracle: the embedding table alone on 28 days, frozen weights of the full training part (3 seeds) | 28 | 14.616 ± 0.063 | +2.93 % |
+| Oracle: the embedding table alone on 35 days, frozen weights of the full training part (3 seeds) | 35 | 14.371 ± 0.015 | +1.21 % |
+
+Line O at pems08: the oracle at 14 days against C (14.594): **no case**.
 
 Line A at pems08: R at 2 weeks is 15.21, C is 14.594: **behind the frozen model**.
 Line B at pems08: C is +2.78 % against T: **room**.
