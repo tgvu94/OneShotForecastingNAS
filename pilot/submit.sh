@@ -69,6 +69,9 @@
 #                                                          STID under BasicTS, their out-of-fold forecasts and the trainings of the
 #                                                          selector; one job named fn_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides);
 #                                                          FOLDS, FORMS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
+#   pilot/submit.sh localfit [ROOT]                     -> STID under BasicTS on budgets of days at flow cities, with its error on the test part
+#                                                          (pilot/localfit_stid.sbatch): one job named localfit (JOB_NAME overrides), 3 h (TIME overrides);
+#                                                          DATASETS (BasicTS folder names), DAYS and SEEDS select the runs; ROOT is results/localfit; DATASET is unused
 #   pilot/submit.sh fmbudget [ROOT] DATASET             -> STID under BasicTS on budgets of days of data, for fmroute
 #                                                          (pilot/fmroute_budget.sbatch): one job named fb_<DATASET> (JOB_NAME overrides),
 #                                                          3 h (TIME overrides); DAYS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
@@ -178,6 +181,8 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # ARMS and SEEDS are space lists: ALL carries them
   fmneural) name=${JOB_NAME:-fn_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_neural.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # FOLDS, FORMS and SEEDS: ALL carries them
+  localfit) name=${JOB_NAME:-localfit}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/localfit_${JOB_NAME:-stid}_%j.log"); script=pilot/localfit_stid.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, DAYS and SEEDS are space lists: ALL carries them
   fmbudget) name=${JOB_NAME:-fb_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS and SEEDS: ALL carries them
   flexst)  name=${JOB_NAME:-fx_${MODE:-pretrain}}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/flexst_${JOB_NAME:-${MODE:-pretrain}}_%j.log"); script=pilot/flexst.sbatch
@@ -198,7 +203,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (localfit | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -218,6 +223,10 @@ elif [ "$mode" = distilts ]; then
 elif [ "$mode" = fmteacher ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
+  mkdir -p "$ROOT"
+elif [ "$mode" = localfit ]; then
+  if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+  for d in ${DATASETS:-PEMS04 PEMS08}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS dataset folder $d missing"; exit 1; fi; done
   mkdir -p "$ROOT"
 elif [ "$mode" = largecost ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
