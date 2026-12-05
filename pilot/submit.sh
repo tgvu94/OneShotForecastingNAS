@@ -23,6 +23,8 @@
 #                                                          SG_DATASETS lists the datasets; ROOT, DATASET and HORIZON are unused
 #   pilot/submit.sh ablation [ROOT] [DATASET] [HORIZON]  -> the STID single-part ablation replication on DATASET (6 variants x 3 seeds,
 #                                                          pilot/basicts_ablation.sbatch): one 8 h job named abl_<DATASET>; ROOT is unused
+#   pilot/submit.sh gwnetablation [ROOT] DATASET         -> the same replication with Graph WaveNet (pilot/basicts_gwnet_ablation.sbatch): one 8 h job
+#                                                          named gwa_<DATASET> (JOB_NAME overrides); VARIANTS and SEEDS select the runs; ROOT is unused
 #   pilot/submit.sh chronos [ROOT] [DATASET]             -> the frozen side of fmroute (pilot/fmroute_chronos.sbatch): Chronos-2 on the val and
 #                                                          test windows of DATASET, one 8 h job named fz_<DATASET>; needs ~/chronos-venv and
 #                                                          the weights under hf/ next to the nas tree; the root needs no data/ folder
@@ -141,6 +143,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,EXTRA_ROOTS=${EXTRA_ROOTS:-},MASK_ZEROS=${MASK_ZEROS:-0},LIMIT=${LIMIT:-}" ;;   # PROXIES is a comma list: ALL carries it; LIMIT=n scores the first n archs
   basicts) name=basicts; extra=(--time=02:00:00 --output="$NAS_ROOT/logs/basicts_${MODEL:-STID}_${tag}_%j.log");     script=pilot/basicts_stid.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,MODEL=${MODEL:-STID},CONFIG=${CONFIG:-}" ;;
+  gwnetablation) name=${JOB_NAME:-gwa_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/ablation_GWNet_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/basicts_gwnet_ablation.sbatch ;;   # VARIANTS and SEEDS are space lists: ALL carries them
   ablation) name=abl_$DATASET; extra=(--time=08:00:00 --output="$NAS_ROOT/logs/ablation_STID_${tag}_%j.log");   script=pilot/basicts_ablation.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,VARIANTS=${VARIANTS:-},SEEDS=${SEEDS:-}" ;;
   sgtrain) name=${JOB_NAME:-sg_$DATASET}; extra=(--array=0-$((${NSHARD:-4} - 1)) --time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/${JOB_NAME:-sg_$DATASET}_%A_%a.log"); script=pilot/spatialgate_train.sbatch
@@ -208,9 +211,9 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (sgneural | localfit | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (sgneural | localfit | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
-if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
+if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
 elif [ "$mode" = sgneural ]; then
