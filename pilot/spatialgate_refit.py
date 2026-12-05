@@ -115,7 +115,7 @@ def main(argv=None) -> int:
         static.append(pred)
         Sb, Sf = St["stid"][i], St["full"][i]
         whole = kept(pred, Sb, Sf, Ct)[0.25]
-        groups = {f"week_{k + 1}": b for k, b in enumerate(blocks)}
+        groups = {f"windows_{b[0]}_{b[-1]}": b for b in blocks}                  # one block is one week
         groups["first_2_weeks"], groups["later_weeks"] = np.concatenate(blocks[:2]), np.concatenate(blocks[2:])
         for name, w in groups.items():
             total = Ct[w].sum()
