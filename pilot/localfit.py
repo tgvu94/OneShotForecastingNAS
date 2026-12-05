@@ -24,12 +24,13 @@ import sys
 import numpy as np
 
 H = 12
-CITY = {"PEMS04": "pems04", "PEMS08": "pems08"}
+CITY = {"PEMS04": "pems04", "PEMS08": "pems08", "METR-LA": "metrla", "PEMS-BAY": "pemsbay"}
 # [cini2023taming], Tables 10 and 12, "Testing on the standard split": the lowest of the six embedding rows per budget (mean, sd of 5 runs)
 PUBLISHED = {"pems04": {"2 weeks": (19.70, 0.06), "1 week": (19.96, 0.11), "3 days": (20.62, 0.09), "1 day": (21.28, 0.06)},
              "pems08": {"2 weeks": (15.21, 0.03), "1 week": (15.27, 0.06), "3 days": (15.70, 0.06), "1 day": (16.19, 0.12)}}
 # STID under the stock BasicTS config on the full training part, 12 input steps, 5 seeds (results/inputlength/compare/LENGTHS.md)
 FULL = {"pems04": (18.4428, 0.0403), "pems08": (14.1999, 0.0214)}
+TRAIN_SHARE = {"METR-LA": 0.7, "PEMS-BAY": 0.7}         # the training share of the BasicTS split; 0.6 at the PeMS flow sets
 FULL_DAYS = {"pems04": "35.4", "pems08": "37.2"}        # 60 % of the record, in days
 
 
@@ -119,13 +120,14 @@ def cmd_embed(args) -> int:
         w = test_len - 2 * H + 1
         y = np.asarray(data[start:, :, 0])[(np.arange(w)[:, None] + H + np.arange(H)[None])]
         v = y != 0
-        tr = np.asarray(data[:int(n * 0.6), :, 0])                      # the scaler of the frozen weights: the full training part
+        tr = np.asarray(data[:int(n * TRAIN_SHARE.get(ds, 0.6)), :, 0])                      # the scaler of the frozen weights: the full training part
         mean, std = float(tr.mean()), float(tr.std())
         seg = torch.from_numpy(np.array(data[start:, :, :3]))
         seg[..., 0] = (seg[..., 0] - mean) / std
-        for seed in args.seeds:
-            for b in [0] + list(args.days):
-                tag = f"days{b}_s{seed}" if b else f"full_s{seed}"
+        for reg, seed, b in ((r, s_, b_) for r in args.regs for s_ in args.seeds for b_ in [0] + list(args.days)):
+            if True:
+                rt = "" if reg == "none" else f"_{reg}"
+                tag = f"days{b}{rt}_s{seed}" if b else f"full{rt}_s{seed}"
                 folders = sorted(glob.glob(f"checkpoints/STID_embedfit/{ds}/{tag}/*/"))
                 if not folders or not os.path.exists(os.path.join(folders[-1], "STID_best_val_MAE.pt")):
                     print(f"absent: {ds} {tag}")
@@ -134,7 +136,10 @@ def cmd_embed(args) -> int:
                 model = STID(num_nodes=N, input_len=H, input_dim=3, embed_dim=32, output_len=H, num_layer=3, if_node=True,
                              node_dim=32, if_T_i_D=True, if_D_i_W=True, temp_dim_tid=32, temp_dim_diw=32, time_of_day_size=288,
                              day_of_week_size=7)
-                model.load_state_dict(state["model_state_dict"] if "model_state_dict" in state else state)
+                state = state["model_state_dict"] if "model_state_dict" in state else state
+                if "table" in state:                                    # a run with a regulariser: the table (the mean) is the embedding
+                    state = {("node_emb" if k == "table" else k): x for k, x in state.items() if k not in ("log_var", "centroids", "scores")}
+                model.load_state_dict(state)
                 model.eval()
                 pred = np.empty((w, H, N), dtype=np.float32)
                 with torch.no_grad():
@@ -147,8 +152,7 @@ def cmd_embed(args) -> int:
                         pred[a:a + len(idx)] = (p[..., 0] * std + mean).numpy()
                 err = np.where(v, np.abs(pred.astype(np.float64) - y), 0.0)
                 fit_rows = int(288 * b * 0.8)
-                info = {"dataset": CITY[ds], "days": b, "seed": seed, "run": folders[-1], "test_windows": int(w),
-                        "best_epoch": state.get("epoch") if isinstance(state, dict) else None,
+                info = {"dataset": CITY[ds], "days": b, "seed": seed, "reg": reg, "run": folders[-1], "test_windows": int(w),
                         "train_windows": int(max(fit_rows - 2 * H + 1, 0)) if b else None,
                         "fitted_weights": int(N * 32) if b else int(sum(x.numel() for x in model.parameters())),
                         "mae": float(err.sum() / v.sum()),
@@ -187,17 +191,21 @@ def cmd_table(args) -> int:
         em = {}
         for f in sorted(glob.glob(os.path.join(root, "embed", "*.json"))):
             j = json.load(open(f))
-            em.setdefault(j["days"], []).append(j["mae"])
-        for b in sorted(em):
-            a = np.array(em[b])
+            em.setdefault((j.get("reg", "none"), j["days"]), []).append(j["mae"])
+        o_read = {}
+        for reg, b in sorted(em):
+            a = np.array(em[(reg, b)])
             sd = a.std(ddof=1) if len(a) > 1 else 0.0
-            row = f"Oracle: the embedding table alone on {b} days, frozen weights of the full training part" if b else "Frozen weights of the oracle: STID on the full training part, this plan"
+            name = {"none": "no regulariser", "var": "variational regulariser", "clu": "clustering regulariser"}[reg]
+            row = f"Oracle, {name}: the embedding table alone on {b} days" if b else f"Frozen weights of the oracle, {name}: STID on the full training part"
             lines.append(f"| {row} ({len(a)} seeds) | {b if b else FULL_DAYS[city]} | {a.mean():.3f} ± {sd:.3f} | {100 * (a.mean() / t - 1):+.2f} % |")
-            if b == 14 and c is not None:
-                o_read = "case" if a.mean() < c - 2 * sd else "no case"
+            if 0 < b <= 14 and c is not None and a.mean() < c - 2 * sd:
+                o_read[reg] = "case"
+            elif b == 14 and c is not None:
+                o_read.setdefault(reg, "no case")
         lines.append("")
-        if 14 in em and c is not None:
-            lines += [f"Line O at {city}: the oracle at 14 days against C ({c:.3f}): **{o_read}**.", ""]
+        for reg in sorted(o_read):
+            lines += [f"Line O at {city}, regulariser {reg}: the oracle at 14 days or less against C ({c:.3f}): **{o_read[reg]}**.", ""]
         if c is not None:
             a_read = "room" if r < c - 2 * rsd else ("behind the frozen model" if c < r - 2 * rsd else "level")
             b_read = "room" if c > 1.02 * t else "no room"
@@ -221,6 +229,7 @@ def main(argv=None) -> int:
     p.add_argument("--datasets", nargs="+", required=True, choices=sorted(CITY))
     p.add_argument("--days", nargs="+", type=int, required=True)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    p.add_argument("--regs", nargs="+", default=["none"], choices=["none", "var", "clu"])
     p.add_argument("--out", required=True)
     p = sub.add_parser("chronos")
     p.add_argument("--dataset", required=True)
