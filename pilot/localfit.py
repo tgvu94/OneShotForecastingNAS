@@ -10,6 +10,8 @@ last 20 % of the record, 12 steps in and 12 steps out.  This is the standard spl
 stid    STID of pilot/basicts_stid_budget.py (the first b days of the record; early stop on the last fifth of the budget):
         the checkpoint with the best early-stop MAE, on the test part.  No GPU is necessary.
 chronos the stored forecast of pilot.fmroute chronos (zero-shot Chronos-2, joint group, context of one week).
+embed   STID on the full training part and the fits of the embedding table alone on b days with these weights frozen
+        (pilot/basicts_stid_embedfit.py; Section 7 of the plan), on the test part.
 table   the published rows of the reference (R), Chronos-2 (C), STID on the full training part (T, from the stored runs of
         inputlength) and STID on b days, with lines A and B of the plan.
 """
@@ -101,6 +103,61 @@ def cmd_chronos(args) -> int:
     return 0
 
 
+def cmd_embed(args) -> int:
+    """The test MAE of STID on the full training part and of the fits of the embedding table alone (pilot/basicts_stid_embedfit.py)."""
+    import torch
+    sys.path = [os.getcwd()] + [p for p in sys.path if os.path.realpath(p or ".") != os.path.dirname(os.path.realpath(__file__))]
+    from baselines.STID.arch import STID
+    for ds in args.datasets:
+        shape = tuple(json.load(open(f"datasets/{ds}/desc.json"))["shape"])
+        data = np.memmap(f"datasets/{ds}/data.dat", dtype="float32", mode="r", shape=shape)
+        n, N = shape[0], shape[1]
+        test_len = int(n * 0.2)
+        start = n - test_len
+        d = os.path.join(args.out, f"{CITY[ds]}_h12", "embed")
+        os.makedirs(d, exist_ok=True)
+        w = test_len - 2 * H + 1
+        y = np.asarray(data[start:, :, 0])[(np.arange(w)[:, None] + H + np.arange(H)[None])]
+        v = y != 0
+        tr = np.asarray(data[:int(n * 0.6), :, 0])                      # the scaler of the frozen weights: the full training part
+        mean, std = float(tr.mean()), float(tr.std())
+        seg = torch.from_numpy(np.array(data[start:, :, :3]))
+        seg[..., 0] = (seg[..., 0] - mean) / std
+        for seed in args.seeds:
+            for b in [0] + list(args.days):
+                tag = f"days{b}_s{seed}" if b else f"full_s{seed}"
+                folders = sorted(glob.glob(f"checkpoints/STID_embedfit/{ds}/{tag}/*/"))
+                if not folders or not os.path.exists(os.path.join(folders[-1], "STID_best_val_MAE.pt")):
+                    print(f"absent: {ds} {tag}")
+                    continue
+                state = torch.load(os.path.join(folders[-1], "STID_best_val_MAE.pt"), map_location="cpu")
+                model = STID(num_nodes=N, input_len=H, input_dim=3, embed_dim=32, output_len=H, num_layer=3, if_node=True,
+                             node_dim=32, if_T_i_D=True, if_D_i_W=True, temp_dim_tid=32, temp_dim_diw=32, time_of_day_size=288,
+                             day_of_week_size=7)
+                model.load_state_dict(state["model_state_dict"] if "model_state_dict" in state else state)
+                model.eval()
+                pred = np.empty((w, H, N), dtype=np.float32)
+                with torch.no_grad():
+                    for a in range(0, w, 256):
+                        idx = torch.arange(a, min(a + 256, w))
+                        hist = seg[idx[:, None] + torch.arange(H)[None]]
+                        fut = seg[idx[:, None] + H + torch.arange(H)[None]].clone()
+                        fut[..., 0] = 0.0
+                        p = model(history_data=hist, future_data=fut, batch_seen=None, epoch=None, train=False)
+                        pred[a:a + len(idx)] = (p[..., 0] * std + mean).numpy()
+                err = np.where(v, np.abs(pred.astype(np.float64) - y), 0.0)
+                fit_rows = int(288 * b * 0.8)
+                info = {"dataset": CITY[ds], "days": b, "seed": seed, "run": folders[-1], "test_windows": int(w),
+                        "best_epoch": state.get("epoch") if isinstance(state, dict) else None,
+                        "train_windows": int(max(fit_rows - 2 * H + 1, 0)) if b else None,
+                        "fitted_weights": int(N * 32) if b else int(sum(x.numel() for x in model.parameters())),
+                        "mae": float(err.sum() / v.sum()),
+                        "mae_steps_3_6_12": [float(err[:, h].sum() / v[:, h].sum()) for h in (2, 5, 11)]}
+                json.dump(info, open(os.path.join(d, f"{tag}.json"), "w"), indent=2)
+                print(json.dumps(info))
+    return 0
+
+
 def cmd_table(args) -> int:
     lines = ["# localfit: the bars on the standard test split", "",
              "Masked MAE in the raw unit (flow), every valid target of the last 20 % of the record, 12 steps in and 12 out.",
@@ -127,7 +184,20 @@ def cmd_table(args) -> int:
             a = np.array(by[b])
             sd = a.std(ddof=1) if len(a) > 1 else 0.0
             lines.append(f"| STID on {b} days ({len(a)} seeds) | {b} | {a.mean():.3f} ± {sd:.3f} | {100 * (a.mean() / t - 1):+.2f} % |")
+        em = {}
+        for f in sorted(glob.glob(os.path.join(root, "embed", "*.json"))):
+            j = json.load(open(f))
+            em.setdefault(j["days"], []).append(j["mae"])
+        for b in sorted(em):
+            a = np.array(em[b])
+            sd = a.std(ddof=1) if len(a) > 1 else 0.0
+            row = f"Oracle: the embedding table alone on {b} days, frozen weights of the full training part" if b else "Frozen weights of the oracle: STID on the full training part, this plan"
+            lines.append(f"| {row} ({len(a)} seeds) | {b if b else FULL_DAYS[city]} | {a.mean():.3f} ± {sd:.3f} | {100 * (a.mean() / t - 1):+.2f} % |")
+            if b == 14 and c is not None:
+                o_read = "case" if a.mean() < c - 2 * sd else "no case"
         lines.append("")
+        if 14 in em and c is not None:
+            lines += [f"Line O at {city}: the oracle at 14 days against C ({c:.3f}): **{o_read}**.", ""]
         if c is not None:
             a_read = "room" if r < c - 2 * rsd else ("behind the frozen model" if c < r - 2 * rsd else "level")
             b_read = "room" if c > 1.02 * t else "no room"
@@ -147,6 +217,11 @@ def main(argv=None) -> int:
     p.add_argument("--days", nargs="+", type=int, required=True)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
     p.add_argument("--out", required=True)
+    p = sub.add_parser("embed")
+    p.add_argument("--datasets", nargs="+", required=True, choices=sorted(CITY))
+    p.add_argument("--days", nargs="+", type=int, required=True)
+    p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
+    p.add_argument("--out", required=True)
     p = sub.add_parser("chronos")
     p.add_argument("--dataset", required=True)
     p.add_argument("--forecast", required=True)
@@ -155,7 +230,7 @@ def main(argv=None) -> int:
     p.add_argument("--root", required=True)
     p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
-    return {"stid": cmd_stid, "chronos": cmd_chronos, "table": cmd_table}[args.cmd](args)
+    return {"stid": cmd_stid, "embed": cmd_embed, "chronos": cmd_chronos, "table": cmd_table}[args.cmd](args)
 
 
 if __name__ == "__main__":
