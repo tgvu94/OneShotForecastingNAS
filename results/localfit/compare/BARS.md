@@ -58,12 +58,20 @@ Line B at pems04: C is +0.55 % against T: **no room**.
 | Oracle, variational regulariser: the embedding table alone on 7 days (3 seeds) | 7 | 14.809 ± 0.032 | +4.29 % |
 | Oracle, variational regulariser: the embedding table alone on 14 days (3 seeds) | 14 | 14.611 ± 0.037 | +2.90 % |
 | Oracle, variational regulariser: the embedding table alone on 28 days (3 seeds) | 28 | 14.467 ± 0.030 | +1.88 % |
+| Frozen weights of the oracle, variational regulariser with 0.01 KL: STID on the full training part (3 seeds) | 37.2 | 14.255 ± 0.006 | +0.39 % |
+| Oracle, variational regulariser with 0.01 KL: the embedding table alone on 1 days (3 seeds) | 1 | 15.058 ± 0.024 | +6.05 % |
+| Oracle, variational regulariser with 0.01 KL: the embedding table alone on 3 days (3 seeds) | 3 | 14.779 ± 0.012 | +4.08 % |
+| Oracle, variational regulariser with 0.01 KL: the embedding table alone on 7 days (3 seeds) | 7 | 14.718 ± 0.017 | +3.65 % |
+| Oracle, variational regulariser with 0.01 KL: the embedding table alone on 14 days (3 seeds) | 14 | 14.507 ± 0.007 | +2.16 % |
+| Oracle, variational regulariser with 0.01 KL: the embedding table alone on 28 days (3 seeds) | 28 | 14.349 ± 0.004 | +1.05 % |
 
 Line O at pems08, regulariser clu: the oracle at 14 days or less against C (14.594): **no case**.
 
 Line O at pems08, regulariser none: the oracle at 14 days or less against C (14.594): **no case**.
 
 Line O at pems08, regulariser var: the oracle at 14 days or less against C (14.594): **no case**.
+
+Line O at pems08, regulariser varlow: the oracle at 14 days or less against C (14.594): **case**.
 
 Line A at pems08: R at 2 weeks is 15.21, C is 14.594: **behind the frozen model**.
 Line B at pems08: C is +2.78 % against T: **room**.
