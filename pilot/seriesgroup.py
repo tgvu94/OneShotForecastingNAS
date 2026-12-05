@@ -292,6 +292,13 @@ def city_table(root: Path) -> dict:
                 if ref in arms:
                     row[rule][f"minus_{ref}"] = _mae(arms[name]) - _mae(arms[ref])
         res["sizes"][str(k)] = row
+    if "joint" in arms and "alone" in arms:                                  # line H, and the cost of a smaller group against joint
+        res["alone_minus_joint"] = {"diff": _mae(arms["alone"]) - _mae(arms["joint"]),
+                                    "interval": list(paired_interval(arms["alone"], arms["joint"], blocks))}
+        res["minus_joint"] = {n: {"diff": _mae(arms[n]) - _mae(arms["joint"]), "interval": list(paired_interval(arms[n], arms["joint"], blocks))}
+                              for n in arms if n not in ("joint", "alone")}
+    if "joint" in meta:                                                      # line R reads these steps
+        res["joint_mae_per_step"] = meta["joint"]["mae_per_step"]
     return res
 
 
@@ -318,6 +325,15 @@ def cmd_table(args) -> int:
                              f"{r['mae']:.4f} | {r['gain_over_random']:+.4f} | {'pass' if r['passes_line_a'] else 'fail'} | "
                              f"{r['interval_first_draw_minus_rule'][0]:+.4f} to {r['interval_first_draw_minus_rule'][1]:+.4f} | "
                              f"{r.get('minus_joint', float('nan')):+.4f} | {r.get('minus_alone', float('nan')):+.4f} |")
+        if "alone_minus_joint" in c:
+            h = c["alone_minus_joint"]
+            lines += ["", f"`alone` minus `joint`: {h['diff']:+.4f} (95 % interval over days {h['interval'][0]:+.4f} to {h['interval'][1]:+.4f}).", "",
+                      "| Arm | Arm minus joint | 95 % interval over days |", "|---|---|---|"]
+            lines += [f"| `{n}` | {c['minus_joint'][n]['diff']:+.4f} | {c['minus_joint'][n]['interval'][0]:+.4f} to {c['minus_joint'][n]['interval'][1]:+.4f} |"
+                      for n in arm_names() if n in c["minus_joint"]]
+        if "joint_mae_per_step" in c:
+            s = c["joint_mae_per_step"]
+            lines += ["", f"`joint`, MAE at steps 3, 6 and 12: {s[2]:.3f}, {s[5]:.3f}, {s[11]:.3f}."]
         lines.append("")
     (out / "SERIESGROUP.md").write_text("\n".join(lines))
     print("\n".join(lines))
