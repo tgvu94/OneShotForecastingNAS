@@ -201,7 +201,7 @@ def cmd_table(args) -> int:
         for reg, b in sorted(em):
             a = np.array(em[(reg, b)])
             sd = a.std(ddof=1) if len(a) > 1 else 0.0
-            name = {"none": "no regulariser", "var": "variational regulariser", "clu": "clustering regulariser"}[reg]
+            name = {"none": "no regulariser", "var": "variational regulariser", "varlow": "variational regulariser with 0.01 KL", "clu": "clustering regulariser"}[reg]
             row = f"Oracle, {name}: the embedding table alone on {b} days" if b else f"Frozen weights of the oracle, {name}: STID on the full training part"
             lines.append(f"| {row} ({len(a)} seeds) | {b if b else FULL_DAYS[city]} | {a.mean():.3f} ± {sd:.3f} | {100 * (a.mean() / t - 1):+.2f} % |")
             if 0 < b <= 14 and c is not None and a.mean() < c - 2 * sd:
@@ -234,7 +234,7 @@ def main(argv=None) -> int:
     p.add_argument("--datasets", nargs="+", required=True, choices=sorted(CITY))
     p.add_argument("--days", nargs="+", type=int, required=True)
     p.add_argument("--seeds", nargs="+", type=int, default=[0, 1, 2])
-    p.add_argument("--regs", nargs="+", default=["none"], choices=["none", "var", "clu"])
+    p.add_argument("--regs", nargs="+", default=["none"], choices=["none", "var", "varlow", "clu"])
     p.add_argument("--out", required=True)
     p = sub.add_parser("chronos")
     p.add_argument("--dataset", required=True)

@@ -6,11 +6,12 @@
 #                  gets new random values and is the only weight that the training changes.  The budget is the first 288 * b
 #                  rows of the record: training windows inside the first four fifths, early-stop windows with their 12 target
 #                  rows inside the last fifth.  The scaler is the scaler of the frozen weights (the full training part).
-#   EMBED_REG      none (default) | var | clu: a regulariser of the embedding space of [cini2023taming] (its Section 5.1 and
+#   EMBED_REG      none (default) | var | varlow | clu: a regulariser of the embedding space of [cini2023taming] (its Section 5.1 and
 #                  Appendix A), on the shared weights and on the fit.
 #                  var: with EMBED_DAYS=0 the table is the mean of one Gaussian per sensor (mean from U(-0.01, 0.01), sigma 0.2);
 #                       the training reads a sample and adds 0.05 * KL to N(0, I) after 5 epochs.  The fit has a new table from
 #                       U(-1/sqrt(d), 1/sqrt(d)) and no regulariser.
+#                  varlow: var with 0.01 * KL.
 #                  clu: 10 centroids and one score per sensor and centroid; the loss adds weight * mean distance between a
 #                       sensor and its centroid (Gumbel softmax, temperature 1 times 0.97 per epoch), weight 0.5 with
 #                       EMBED_DAYS=0 after 5 epochs.  The fit keeps the centroids frozen, has a new table and new scores, weight 10.
@@ -92,6 +93,8 @@ class STIDReg(STID):
         super().__init__(**kw)
         n, d = self.node_emb.shape
         del self.node_emb
+        self.beta = 0.01 if reg == 'varlow' else 0.05
+        reg = 'var' if reg == 'varlow' else reg
         self.reg, self.fit, bound = reg, bool(base), 1.0 / math.sqrt(d)
         self.table = torch.nn.Parameter(torch.empty(n, d).uniform_(-bound, bound))
         if reg == 'var' and not base:
@@ -115,7 +118,7 @@ class STIDReg(STID):
         if self.training and self.reg == 'var' and not self.fit:
             emb = self.table + torch.exp(self.log_var / 2) * torch.randn_like(self.table)
             kl = (-0.5 * torch.sum(1 + self.log_var - self.table ** 2 - self.log_var.exp(), dim=-1)).mean()
-            reg = (0.05 if epoch > 5 else 0.0) * kl
+            reg = (self.beta if epoch > 5 else 0.0) * kl
         if self.training and self.reg == 'clu':
             tau = max(0.97 ** (epoch - 1), 1e-4)
             g = -torch.log(-torch.log(torch.rand_like(self.scores)))

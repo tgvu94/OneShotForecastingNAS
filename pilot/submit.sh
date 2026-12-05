@@ -76,7 +76,7 @@
 #                                                          FOLDS, FORMS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
 #   pilot/submit.sh localembed [ROOT]                   -> STID on the full training part, then the fit of the embedding table alone on budgets of days with
 #                                                          these weights frozen (pilot/localfit_embed.sbatch): one job named localembed, 3 h (TIME overrides);
-#                                                          DATASETS (default PEMS08), DAYS, SEEDS and REGS (none, var, clu) select the runs; ROOT is results/localfit; DATASET is unused
+#                                                          DATASETS (default PEMS08), DAYS, SEEDS and REGS (none, var, varlow, clu) select the runs; ROOT is results/localfit; DATASET is unused
 #   pilot/submit.sh localfit [ROOT]                     -> STID under BasicTS on budgets of days at flow cities, with its error on the test part
 #                                                          (pilot/localfit_stid.sbatch): one job named localfit (JOB_NAME overrides), 3 h (TIME overrides);
 #                                                          DATASETS (BasicTS folder names), DAYS and SEEDS select the runs; ROOT is results/localfit; DATASET is unused

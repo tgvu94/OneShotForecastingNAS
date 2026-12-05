@@ -4,7 +4,7 @@
 #      $NAS_ROOT/BasicTS/baselines/STID/embed_fit.py), into checkpoints/STID_embedfit/<NAME>/full_s<seed>.
 #   2. With these weights frozen, a new table on the first b days, into checkpoints/STID_embedfit/<NAME>/days<b>_s<seed>.
 #   3. The error of each best checkpoint on the test part (pilot/localfit.py embed) into ROOT/<city>_h12/embed/.
-# ROOT (results/localfit) comes from the environment.  DATASETS, DAYS, SEEDS and REGS (space lists; REGS of none, var, clu:
+# ROOT (results/localfit) comes from the environment.  DATASETS, DAYS, SEEDS and REGS (space lists; REGS of none, var, varlow, clu:
 # the regulariser of the embedding space, default none) select the runs.  A run with its
 # last checkpoint is skipped, so a killed job is submitted again.
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
