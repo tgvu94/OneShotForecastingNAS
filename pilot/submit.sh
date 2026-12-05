@@ -15,6 +15,8 @@
 #   pilot/submit.sh sgtrain ROOT DATASET [HORIZON]       -> the neural stage of spatialgate (pilot/spatialgate_train.sbatch): the runs of
 #                                                          $ROOT/$RUNS (default runs_main.txt) as a job array of NSHARD tasks
 #                                                          (default 4), one GPU unit each, 8 h (TIME overrides); JOB_NAME names it
+#   pilot/submit.sh sgneural ROOT                        -> the neural gate of spatialgate (pilot/spatialgate_neural.sbatch): one GPU unit,
+#                                                          2 h (TIME overrides); SG_SET (sd | gla) names the set; needs $ROOT/train_dump
 #   pilot/submit.sh linear                               -> the linear stage of spatialgate (pilot/spatialgate_linear.sbatch): one CPU job,
 #                                                          8 cores, 64 GB (MEM overrides), 3 h (TIME overrides), account def-rwpazzi_cpu;
 #                                                          SG_DATASETS lists the datasets; ROOT, DATASET and HORIZON are unused
@@ -142,6 +144,8 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,VARIANTS=${VARIANTS:-},SEEDS=${SEEDS:-}" ;;
   sgtrain) name=${JOB_NAME:-sg_$DATASET}; extra=(--array=0-$((${NSHARD:-4} - 1)) --time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/${JOB_NAME:-sg_$DATASET}_%A_%a.log"); script=pilot/spatialgate_train.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,RUNS=${RUNS:-runs_main.txt},NSHARD=${NSHARD:-4}" ;;
+  sgneural) name=${JOB_NAME:-sg_neural}; extra=(--time=${TIME:-02:00:00} --output="$NAS_ROOT/logs/spatialgate_neural_%j.log"); script=pilot/spatialgate_neural.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SG_SET: ALL carries it
   linear)  name=sg_linear; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/spatialgate_linear_%j.log"); script=pilot/spatialgate_linear.sbatch
            common=(--cpus-per-task=8 --mem=${MEM:-64G} --account=def-rwpazzi_cpu "--export=ALL") ;;   # no GPU; SG_DATASETS is a comma list: ALL carries it
   seriesgroup) name=${JOB_NAME:-grp_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/seriesgroup_${DATASET}_%j.log"); script=pilot/seriesgroup.sbatch ;;   # ARMS is a space list: ALL carries it
@@ -203,11 +207,13 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (localfit | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (sgneural | localfit | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+elif [ "$mode" = sgneural ]; then
+  if [ ! -s "$ROOT/train_dump/full/seed0/forecast_test.npy" ]; then echo "refusing: $ROOT/train_dump has no forecast dump of the full model"; exit 1; fi
 elif [ "$mode" = sgtrain ]; then
   if [ ! -s "$ROOT/${RUNS:-runs_main.txt}" ]; then echo "refusing: $ROOT/${RUNS:-runs_main.txt} missing or empty (python -m pilot.spatialgate_root prepare)"; exit 1; fi
 elif [ "$mode" = chronos ]; then
