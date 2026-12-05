@@ -125,3 +125,43 @@ Test windows of fmroute at the stride of each root, h = 12, mean of 12 steps, ra
 | `resid_k128` | -0.0002 | -0.0057 to +0.0055 |
 
 `joint`, MAE at steps 3, 6 and 12: 5.349, 5.650, 5.964.
+
+### metrla: one group per target sensor, k = 8, 422 windows
+
+MAE on these windows. A difference is given with its 95 % interval over days.
+
+| Arm | MAE |
+|---|---|
+| `alone` | 3.3446 |
+| `joint` | 3.2216 |
+| `random_k8_s0` | 3.2545 |
+| `random_k8_s1` | 3.2567 |
+| `random_k8_s2` | 3.2543 |
+| `graph_k8` | 3.2366 |
+| `corr_k8` | 3.2354 |
+| `resid_k8` | 3.2404 |
+| `near_corr_k8` | 3.2247 |
+| `near_graph_k8` | 3.2193 |
+| `near_random_k8_s0` | 3.2504 |
+| `near_random_k8_s1` | 3.2546 |
+| `near_random_k8_s2` | 3.2536 |
+| `near_resid_k8` | 3.2238 |
+
+Random companions: mean 3.2528, range 0.0043.
+
+| Rule | MAE | Gain over random companions | Rule minus first random draw | Rule minus its partition | Rule minus joint | Rule minus alone |
+|---|---|---|---|---|---|---|
+| graph | 3.2193 | +0.0336 | -0.0311 (-0.0441 to -0.0183) | -0.0173 (-0.0257 to -0.0099) | -0.0024 (-0.0238 to +0.0177) | -0.1253 (-0.1432 to -0.1068) |
+| corr | 3.2247 | +0.0281 | -0.0256 (-0.0421 to -0.0085) | -0.0106 (-0.0197 to -0.0005) | +0.0031 (-0.0214 to +0.0263) | -0.1199 (-0.1349 to -0.1057) |
+| resid | 3.2238 | +0.0290 | -0.0266 (-0.0424 to -0.0106) | -0.0166 (-0.0276 to -0.0048) | +0.0021 (-0.0212 to +0.0242) | -0.1208 (-0.1357 to -0.1064) |
+
+Random companions minus random partition (first draws): -0.0042 (-0.0115 to +0.0031).
+
+| Arm | Seconds per window | Peak memory (GB) | GPU |
+|---|---|---|---|
+| `near_corr_k8` | 12.2853 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_graph_k8` | 12.3257 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_random_k8_s0` | 12.2849 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_random_k8_s1` | 12.2831 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_random_k8_s2` | 12.2831 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_resid_k8` | 12.2969 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
