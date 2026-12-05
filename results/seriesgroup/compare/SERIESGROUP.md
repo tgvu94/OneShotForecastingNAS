@@ -165,3 +165,43 @@ Random companions minus random partition (first draws): -0.0042 (-0.0115 to +0.0
 | `near_random_k8_s1` | 12.2831 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
 | `near_random_k8_s2` | 12.2831 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
 | `near_resid_k8` | 12.2969 | 11.39 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+
+### expytky: one group per target sensor, k = 8, 159 windows
+
+MAE on these windows. A difference is given with its 95 % interval over days.
+
+| Arm | MAE |
+|---|---|
+| `alone` | 5.8629 |
+| `joint` | 5.5251 |
+| `random_k8_s0` | 5.6483 |
+| `random_k8_s1` | 5.6451 |
+| `random_k8_s2` | 5.6434 |
+| `graph_k8` | 5.6631 |
+| `corr_k8` | 5.6346 |
+| `resid_k8` | 5.6358 |
+| `near_corr_k8` | 5.6851 |
+| `near_graph_k8` | 5.6457 |
+| `near_random_k8_s0` | 5.6479 |
+| `near_random_k8_s1` | 5.6459 |
+| `near_random_k8_s2` | 5.6423 |
+| `near_resid_k8` | 5.6571 |
+
+Random companions: mean 5.6454, range 0.0056.
+
+| Rule | MAE | Gain over random companions | Rule minus first random draw | Rule minus its partition | Rule minus joint | Rule minus alone |
+|---|---|---|---|---|---|---|
+| graph | 5.6457 | -0.0004 | -0.0022 (-0.0113 to +0.0055) | -0.0174 (-0.0249 to -0.0095) | +0.1206 (+0.0704 to +0.1710) | -0.2171 (-0.2936 to -0.1485) |
+| corr | 5.6851 | -0.0397 | +0.0372 (+0.0087 to +0.0677) | +0.0506 (+0.0216 to +0.0843) | +0.1600 (+0.0947 to +0.2221) | -0.1777 (-0.2347 to -0.1219) |
+| resid | 5.6571 | -0.0118 | +0.0092 (-0.0184 to +0.0380) | +0.0214 (-0.0045 to +0.0497) | +0.1320 (+0.0764 to +0.1850) | -0.2057 (-0.2712 to -0.1400) |
+
+Random companions minus random partition (first draws): -0.0004 (-0.0048 to +0.0040).
+
+| Arm | Seconds per window | Peak memory (GB) | GPU |
+|---|---|---|---|
+| `near_corr_k8` | 57.4237 | 6.026 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_graph_k8` | 57.3939 | 6.026 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_random_k8_s0` | 58.2046 | 6.026 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_random_k8_s1` | 57.4081 | 6.026 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_random_k8_s2` | 57.3684 | 6.026 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
+| `near_resid_k8` | 57.3478 | 6.026 | NVIDIA A100-SXM4-40GB MIG 3g.20gb |
