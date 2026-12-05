@@ -139,23 +139,28 @@ def cmd_embed(args) -> int:
                 state = state["model_state_dict"] if "model_state_dict" in state else state
                 if "table" in state:                                    # a run with a regulariser: the table (the mean) is the embedding
                     state = {("node_emb" if k == "table" else k): x for k, x in state.items() if k not in ("log_var", "centroids", "scores")}
-                model.load_state_dict(state)
-                model.eval()
-                pred = np.empty((w, H, N), dtype=np.float32)
-                with torch.no_grad():
-                    for a in range(0, w, 256):
-                        idx = torch.arange(a, min(a + 256, w))
-                        hist = seg[idx[:, None] + torch.arange(H)[None]]
-                        fut = seg[idx[:, None] + H + torch.arange(H)[None]].clone()
-                        fut[..., 0] = 0.0
-                        p = model(history_data=hist, future_data=fut, batch_seen=None, epoch=None, train=False)
-                        pred[a:a + len(idx)] = (p[..., 0] * std + mean).numpy()
-                err = np.where(v, np.abs(pred.astype(np.float64) - y), 0.0)
+                def forecast_error(st):
+                    model.load_state_dict(st)
+                    model.eval()
+                    pred = np.empty((w, H, N), dtype=np.float32)
+                    with torch.no_grad():
+                        for a in range(0, w, 256):
+                            idx = torch.arange(a, min(a + 256, w))
+                            hist = seg[idx[:, None] + torch.arange(H)[None]]
+                            fut = seg[idx[:, None] + H + torch.arange(H)[None]].clone()
+                            fut[..., 0] = 0.0
+                            p = model(history_data=hist, future_data=fut, batch_seen=None, epoch=None, train=False)
+                            pred[a:a + len(idx)] = (p[..., 0] * std + mean).numpy()
+                    return np.where(v, np.abs(pred.astype(np.float64) - y), 0.0)
+                zero = None
+                if not b:                                               # control: the weights of the full training part with a table of zeros, no fit
+                    zero = float(forecast_error({**state, "node_emb": torch.zeros_like(state["node_emb"])}).sum() / v.sum())
+                err = forecast_error(state)
                 fit_rows = int(288 * b * 0.8)
                 info = {"dataset": CITY[ds], "days": b, "seed": seed, "reg": reg, "run": folders[-1], "test_windows": int(w),
                         "train_windows": int(max(fit_rows - 2 * H + 1, 0)) if b else None,
                         "fitted_weights": int(N * 32) if b else int(sum(x.numel() for x in model.parameters())),
-                        "mae": float(err.sum() / v.sum()),
+                        "mae": float(err.sum() / v.sum()), "mae_zero_table": zero,
                         "mae_steps_3_6_12": [float(err[:, h].sum() / v[:, h].sum()) for h in (2, 5, 11)]}
                 json.dump(info, open(os.path.join(d, f"{tag}.json"), "w"), indent=2)
                 print(json.dumps(info))
