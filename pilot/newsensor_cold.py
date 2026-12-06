@@ -10,8 +10,11 @@ same stream) and adds arms only.  Called by `python -m pilot.evost_run maintain 
 Environment:
   EVOST_UPSTREAM        the upstream tree (default: ../EvoST beside this repository)
   NEWSENSOR_HISTORIES   the histories of the curve in windows (default "0,64,256,512,1024,2048")
-  NEWSENSOR_PARTS       a space list of `curve`, `oracle` and `method` (default: `curve oracle`; the study name
-                        `newsensor_method` of the runner sets `method`)
+  NEWSENSOR_PARTS       a space list of `curve`, `oracle`, `method` and `blend` (default: `curve oracle`; the study names
+                        `newsensor_method` and `newsensor_blend` of the runner set `method` and `blend`)
+  NEWSENSOR_BLEND_ARMS  the arms of the part `blend` among ser, mix, res (default: the three)
+                        mix: stat + gamma x (ser - stat), one gamma per history from the established sensors by leave-one-out
+                        res: ser + a kernel ridge map from the static data to the row that the series fit does not explain
 
 Arms, with h the history of a new sensor in windows (its calibrator reads those h windows only):
   same, stale5o         the checkpoint of the target year, and the old checkpoint with its own table
@@ -57,7 +60,8 @@ HISTORIES = tuple(int(v) for v in os.environ.get('NEWSENSOR_HISTORIES', '0,64,25
 PARTS = tuple(os.environ.get('NEWSENSOR_PARTS', 'curve oracle').split())
 TARGET, ORACLE_H, DONORS = (e16.FULL, 'pinit'), 64, 20
 ORACLE = ('tgt', 'proj', 'proja')
-METHOD, METHOD_H, CANDIDATES = ('ser', 'stat'), (64, 256, 1024), 100
+METHOD, METHOD_H, CANDIDATES = ('ser', 'stat', 'mix', 'res'), (64, 256, 1024), 100
+BLEND_H, BLEND_ARMS = (64, 256, 512), tuple(os.environ.get('NEWSENSOR_BLEND_ARMS', 'ser mix res').split())
 STATIC_GRID = dict(sigma_km=(1., 3., 10., 30.), other_type=(0., .3, 1.), other_road=(.3, 1.), offset=(0., .1), ridge=(1e-3, 1e-2, 1e-1, 1., 10.))
 
 
@@ -117,20 +121,26 @@ def combine_each(gram, cross, limit=None, allowed=None, steps=2000):
 
 
 class NewSensorBundle(c17.ColdBundle):
-    def series_weights(self, h, device):
-        """Positions inside K [new sensors, c] and weights [new sensors, c] from the raw series from the arrival on."""
-        key = ('ser', h)
+    def series_weights(self, h, device, established=False):
+        """Positions inside K [new sensors, c] and weights [new sensors, c] from the raw series from the arrival on.
+        `established`: the same fit for each established sensor, with the other established sensors as donors (leave-one-out);
+        a third value says which of them have a fit."""
+        key = ('ser', h, established)
         if key not in self._anchor:
             began = time.time()
             K, U = (v.cpu().numpy() for v in self.split(device))
             raw = np.asarray(self.z['raw_train'], np.float64)[self.arrival(h):]          # only rows from the arrival on are read
             fin = np.isfinite(raw)
             v = np.where(fin, raw, 0.)
+            if established:
+                U = K
             a, ma, b, mb = v[:, U].T, fin[:, U].T.astype(np.float64), v[:, K].T, fin[:, K].T.astype(np.float64)
             both = ma @ mb.T
             dist = ((a ** 2) @ mb.T + ma @ (b ** 2).T - 2 * a @ b.T) / np.maximum(both, 1.)   # the distance of the released rule `prof0`
             dist[both < .2 * raw.shape[0]] = np.inf
             dist[:, mb.mean(1) < .2] = np.inf
+            if established:
+                np.fill_diagonal(dist, np.inf)                                        # a sensor is not its own donor
             c = min(CANDIDATES, len(K))
             cand = np.argsort(dist, axis=1, kind='stable')[:, :c]
             ok = np.isfinite(np.take_along_axis(dist, cand, 1))
@@ -150,21 +160,20 @@ class NewSensorBundle(c17.ColdBundle):
                 centre = t - (t.sum(1) / m.sum(1).clamp_min(1))[:, None] * m
                 weights[rows] = w.cpu().numpy()
                 residual[rows] = ((fit - t).norm(dim=1) / centre.norm(dim=1).clamp_min(1e-12)).cpu().numpy()
-            if blind.any():                                                          # the donors of the released rule (random for such a sensor), equal weights
+            if blind.any() and not established:                                      # the donors of the released rule (random for such a sensor), equal weights
                 A = self.anchors(h, device)['prof'][blind]
                 cand[blind, :A.shape[1]], weights[blind] = A, 0.
                 weights[blind, :A.shape[1]] = 1. / A.shape[1]
-            assert np.allclose(weights.sum(1), 1., atol=1e-6) and (weights >= 0).all()
-            self.info['series@%d' % h] = dict(rows_read=int(raw.shape[0]), candidates=int(c), donors_limit=DONORS, donors_used_mean=float((weights > 1e-6).sum(1).mean()),
+            assert np.allclose(weights[~blind].sum(1), 1., atol=1e-6) and (weights >= 0).all() and (established or np.allclose(weights.sum(1), 1., atol=1e-6))
+            self.info['series%s@%d' % ('_established' if established else '', h)] = dict(rows_read=int(raw.shape[0]), candidates=int(c), donors_limit=DONORS, donors_used_mean=float((weights > 1e-6).sum(1).mean()),
                                               largest_weight_mean=float(weights.max(1).mean()), series_relative_residual_mean=float(np.nanmean(residual)),
                                               new_sensors_without_observations=int(blind.sum()), seconds=time.time() - began)
-            self._anchor[key] = (torch.as_tensor(cand, device=device), torch.as_tensor(weights, device=device))
-        return self._anchor[key]
+            self._anchor[key] = (torch.as_tensor(cand, device=device), torch.as_tensor(weights, device=device), torch.as_tensor(~blind, device=device))
+        return self._anchor[key] if established else self._anchor[key][:2]
 
-    def static_rows(self, device):
-        """Rows [12, new sensors, 80] from a kernel ridge map of the static data, fit on the established sensors."""
-        if 'stat' not in self._anchor:
-            began = time.time()
+    def static_data(self, device):
+        """The static data of the sensors: who has a position, the plane coordinates in km, the codes of type and road."""
+        if 'static_data' not in self._anchor:
             K, U = (v.cpu().numpy() for v in self.split(device))
             z = np.load(self.path.parent.parent / 'static' / self.path.name)
             assert [str(s) for s in z['sensor_ids']] == [str(s) for s in self.z['sensor_ids']]
@@ -173,44 +182,100 @@ class NewSensorBundle(c17.ColdBundle):
             xy = np.stack([(z['lon'] - lon0) * 111.32 * np.cos(np.deg2rad(lat0)), (z['lat'] - lat0) * 110.57], 1)   # kilometres
             kind = np.unique(z['type'], return_inverse=True)[1]
             road = np.unique(np.char.add(np.char.add(z['fwy'], '|'), z['dir']), return_inverse=True)[1]
-            fit, new = K[has[K]], U[has[U]]
+            self._anchor['static_data'] = dict(K=K, U=U, has=has, xy=xy, kind=kind, road=road, first_seen=int(z['first_seen'][U].sum()))
+        return self._anchor['static_data']
+
+    def static_map(self, device, y, keep):
+        """A kernel ridge map from the static data to the rows y [sensors of K where `keep`, d] (`keep`: bool over K, numpy).
+        The grid point has the least leave-one-out error.  Returns the map at the new sensors that have static data [those, d],
+        the leave-one-out value at each fit sensor [as y], and a record."""
+        began, st = time.time(), self.static_data(device)
+        xy, kind, road = st['xy'], st['kind'], st['road']
+        fit, new = st['K'][keep], st['U'][st['has'][st['U']]]
+        T = lambda v: torch.as_tensor(v, device=device)
+
+        def kernel(p, q, sigma, other_type, other_road, offset):
+            d2 = ((T(xy[p])[:, None] - T(xy[q])[None]) ** 2).sum(2)
+            same = lambda code, low: torch.where(T(code[p])[:, None] == T(code[q])[None], 1., low)
+            return same(kind, other_type) * same(road, other_road) * (torch.exp(-d2 / (2 * sigma * sigma)) + offset)
+
+        best, total = None, float((y ** 2).sum())
+        for sigma in STATIC_GRID['sigma_km']:
+            for other_type in STATIC_GRID['other_type']:
+                for other_road in STATIC_GRID['other_road']:
+                    for offset in STATIC_GRID['offset']:
+                        lam, vec = torch.linalg.eigh(kernel(fit, fit, sigma, other_type, other_road, offset))
+                        lam, proj = lam.clamp_min(0), vec.T @ y
+                        for ridge in STATIC_GRID['ridge']:
+                            shrink = lam / (lam + ridge)
+                            left = y - vec @ (shrink[:, None] * proj)
+                            loo = left / (1 - (vec ** 2 * shrink[None]).sum(1)).clamp_min(1e-6)[:, None]
+                            score = float((loo ** 2).sum()) / total               # 1 = the error of a zero map
+                            if best is None or score < best[0]:
+                                best = (score, dict(sigma_km=sigma, other_type=other_type, other_road=other_road, offset=offset, ridge=ridge), y - loo)
+        c = best[1]
+        args = (c['sigma_km'], c['other_type'], c['other_road'], c['offset'])
+        gram = kernel(fit, fit, *args)
+        alpha = torch.linalg.solve(gram + c['ridge'] * torch.eye(len(fit), device=device, dtype=gram.dtype), y)
+        out = kernel(new, fit, *args) @ alpha if len(new) else y.new_zeros(0, y.shape[1])
+        info = dict(established_with_static=int(st['has'][st['K']].sum()), fit_sensors=int(len(fit)), established=int(len(st['K'])),
+                    new_with_static=int(len(new)), new=int(len(st['U'])), new_by_first_snapshot=st['first_seen'],
+                    leave_one_out_relative_error=best[0], chosen=c, grid={k: list(v) for k, v in STATIC_GRID.items()}, seconds=time.time() - began)
+        return out, best[2], info
+
+    def static_rows(self, device):
+        """Rows [12, new sensors, 80] from a kernel ridge map of the static data, fit on the established sensors."""
+        if 'stat' not in self._anchor:
+            st = self.static_data(device)
+            K, U, has = st['K'], st['U'], st['has']
             ek = self.mature(device).double()
             mean = ek.mean(1, keepdim=True)
-            y = (ek - mean)[:, torch.as_tensor(has[K], device=device)].permute(1, 0, 2).reshape(len(fit), -1)   # [fit sensors, 12 x 80]
-            T = lambda v: torch.as_tensor(v, device=device)
-
-            def kernel(p, q, sigma, other_type, other_road, offset):
-                d2 = ((T(xy[p])[:, None] - T(xy[q])[None]) ** 2).sum(2)
-                same = lambda code, low: torch.where(T(code[p])[:, None] == T(code[q])[None], 1., low)
-                return same(kind, other_type) * same(road, other_road) * (torch.exp(-d2 / (2 * sigma * sigma)) + offset)
-
-            best, total = None, float((y ** 2).sum())
-            for sigma in STATIC_GRID['sigma_km']:
-                for other_type in STATIC_GRID['other_type']:
-                    for other_road in STATIC_GRID['other_road']:
-                        for offset in STATIC_GRID['offset']:
-                            lam, vec = torch.linalg.eigh(kernel(fit, fit, sigma, other_type, other_road, offset))
-                            lam, proj = lam.clamp_min(0), vec.T @ y
-                            for ridge in STATIC_GRID['ridge']:
-                                shrink = lam / (lam + ridge)
-                                left = y - vec @ (shrink[:, None] * proj)
-                                loo = left / (1 - (vec ** 2 * shrink[None]).sum(1)).clamp_min(1e-6)[:, None]
-                                score = float((loo ** 2).sum()) / total               # 1 = the error of the mean row
-                                if best is None or score < best[0]:
-                                    best = (score, dict(sigma_km=sigma, other_type=other_type, other_road=other_road, offset=offset, ridge=ridge))
-            c = best[1]
-            args = (c['sigma_km'], c['other_type'], c['other_road'], c['offset'])
-            gram = kernel(fit, fit, *args)
-            alpha = torch.linalg.solve(gram + c['ridge'] * torch.eye(len(fit), device=device, dtype=gram.dtype), y)
+            y = (ek - mean)[:, torch.as_tensor(has[K], device=device)].permute(1, 0, 2).reshape(int(has[K].sum()), -1)   # [fit sensors, 12 x 80]
+            out, loo, self.info['static'] = self.static_map(device, y, has[K])
             rows = mean.expand(-1, len(U), -1).clone()
-            if len(new):
-                out = (kernel(new, fit, *args) @ alpha).reshape(len(new), ek.shape[0], ek.shape[2]).permute(1, 0, 2)
-                rows[:, torch.as_tensor(has[U], device=device)] += out
-            self.info['static'] = dict(established_with_static=int(len(fit)), established=int(len(K)), new_with_static=int(len(new)), new=int(len(U)),
-                                       new_by_first_snapshot=int(z['first_seen'][U].sum()), leave_one_out_relative_error=best[0], chosen=c,
-                                       grid={k: list(v) for k, v in STATIC_GRID.items()}, seconds=time.time() - began)
-            self._anchor['stat'] = rows.float().contiguous()
+            if len(out):
+                rows[:, torch.as_tensor(has[U], device=device)] += out.reshape(len(out), ek.shape[0], ek.shape[2]).permute(1, 0, 2)
+            self._anchor['stat'], self._anchor['stat_loo'] = rows.float().contiguous(), loo
         return self._anchor['stat']
+
+    def blend_rows(self, h, scheme, device):
+        """Rows [12, new sensors, 80] that join the series fit and the static data (schemes mix and res)."""
+        st = self.static_data(device)
+        K, U, has = st['K'], st['U'], st['has']
+        ek = self.mature(device).double()                                             # [12, established, 80]
+        flat = lambda rows: rows.permute(1, 0, 2).reshape(rows.shape[1], -1)
+        e, mean = flat(ek), flat(ek).mean(0, keepdim=True)
+
+        def fitted(cand, w):                                                          # the rows of the series fit, [sensors, 12 x 80]
+            out = []
+            for i in range(0, len(cand), 128):
+                out.append(flat((ek[:, cand[i:i + 128]] * w[None, i:i + 128, :, None]).sum(2)))
+            return torch.cat(out)
+
+        r_new = fitted(*self.series_weights(h, device))
+        cand, w, ok = self.series_weights(h, device, established=True)
+        r_old, ok = fitted(cand, w), ok.cpu().numpy()
+        has_new = torch.as_tensor(has[U], device=device)
+        if scheme == 'mix':
+            stat = flat(self.static_rows(device).double())                            # the map at the new sensors (the mean row with no static data)
+            both = torch.as_tensor(ok[has[K]], device=device)
+            s_old = mean + self._anchor['stat_loo'][both]                             # the leave-one-out row of the map
+            t, d = e[torch.as_tensor(has[K] & ok, device=device)] - s_old, r_old[torch.as_tensor(has[K] & ok, device=device)] - s_old
+            gamma = float(((t * d).sum() / (d * d).sum().clamp_min(1e-30)).clamp(0, 1))
+            out = stat + gamma * (r_new - stat)
+            self.info['mix@%d' % h] = dict(gamma=gamma, sensors=int(both.sum()),
+                                           error_stat=float((t ** 2).sum()), error_ser=float(((t - d) ** 2).sum()), error_mix=float(((t - gamma * d) ** 2).sum()))
+        else:
+            keep = has[K] & ok
+            left = (e - r_old)[torch.as_tensor(keep, device=device)]
+            centre = left.mean(0, keepdim=True)
+            add, _, info = self.static_map(device, left - centre, keep)
+            out = r_new + centre
+            if len(add):
+                out[has_new] += add
+            info['residual_to_row_norm'] = float(left.norm() / (e - mean)[torch.as_tensor(keep, device=device)].norm())
+            self.info['res@%d' % h] = info
+        return out.reshape(len(U), ek.shape[0], ek.shape[2]).permute(1, 0, 2).float().contiguous()
 
     def anchors(self, h, device):
         if h:
@@ -237,8 +302,10 @@ class NewSensorBundle(c17.ColdBundle):
                 if scheme == 'ser':
                     cand, w = self.series_weights(h, device)
                     full[:, U] = (ek[:, cand].double() * w[None, :, :, None]).sum(2).to(ek.dtype)
-                else:
+                elif scheme == 'stat':
                     full[:, U] = self.static_rows(device)
+                else:
+                    full[:, U] = self.blend_rows(h, scheme, device)
                 assert bool(torch.isfinite(full).all())
                 self._cold[key] = full.contiguous()
             return self._cold[key]
@@ -292,6 +359,13 @@ def arms_of(B, seed):
         wanted = [(0, 'mean'), (0, 'geo0'), (0, 'stat'), (64, 'mean')] + [(h, s) for h in METHOD_H for s in ('prof0', 'ser')]
         names = {a['name'] for a in arms}
         arms += [cold(h, s) for h, s in wanted if 'c%d_%s' % (h, s) not in names and (geo or s != 'geo0') and (static or s != 'stat')]
+    if 'blend' in PARTS:
+        static = (B.path.parent.parent / 'static' / B.path.name).exists()
+        assert static, 'the part blend needs the static bundle'
+        wanted = [(0, 'mean'), (0, 'geo0'), (0, 'stat')] + [(h, s) for h in BLEND_H for s in ('mean', 'geo0', 'prof0', 'pinit') + BLEND_ARMS]
+        wanted += [(1024, s) for s in ('prof0', 'pinit', 'ser')]
+        names = {a['name'] for a in arms}
+        arms += [cold(h, s) for h, s in wanted if 'c%d_%s' % (h, s) not in names and (geo or s != 'geo0')]
     return arms
 
 
