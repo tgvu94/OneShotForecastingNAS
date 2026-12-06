@@ -37,6 +37,10 @@
 #   pilot/submit.sh opencity [ROOT] DATASET             -> OpenCity with its released code and weights (pilot/opencity.sbatch): one
 #                                                          job named oc_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); SIZES, FORMS,
 #                                                          SEEDS, SHARE, DAYS, INIT select the runs; MEM, EXCLUDE as for compactst; ROOT is unused
+#   pilot/submit.sh newsensorbar [ROOT] DATASET         -> MoGERNN with its released code as the bar for a sensor with zero history
+#                                                          (pilot/newsensor_bar.sbatch): one job named bar_<DATASET> (JOB_NAME overrides),
+#                                                          8 h (TIME overrides); STEPS lists metrla, run; TARGETS, GRAPHS, SEEDS select
+#                                                          the runs; MEM overrides the memory; ROOT is unused
 #   pilot/submit.sh evost [ROOT] DATASET                -> EvoST with its released code (pilot/evost.sbatch): one job named
 #                                                          ev_<DATASET> (JOB_NAME overrides), 8 h (TIME overrides); STEPS lists
 #                                                          train, export, maintain; YEARS, SEEDS, TARGETS, EVAL_SEEDS, STUDIES select
@@ -180,6 +184,8 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, POOL, BUDGETS, SEEDS, SUB: ALL carries them
   tsnnforms) name=${JOB_NAME:-tsnnf_$DATASET}; extra=(--time=${TIME:-04:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnnforms_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn_forms.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # FORMS: ALL carries it
+  newsensorbar) name=${JOB_NAME:-bar_$DATASET}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/newsensor_bar_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/newsensor_bar.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STEPS, TARGETS, GRAPHS, SEEDS: ALL carries them
   evost)   name=${JOB_NAME:-ev_$DATASET}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/evost_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/evost.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STEPS, YEARS, SEEDS, TARGETS, EVAL_SEEDS, STUDIES, MAX_EPOCHS, MAX_WINDOWS, WORKERS: ALL carries them
   sgp)     name=${JOB_NAME:-sgp_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/sgp_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/sgp.sbatch
@@ -216,7 +222,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -279,6 +285,8 @@ elif [ "$mode" = weightmerge ] || [ "$mode" = weightbudget ] || [ "$mode" = weig
 elif [ "$mode" = compactst ]; then
   if [ ! -s "$NAS_ROOT/CompactST/checkpoint/stmixer.pt" ]; then echo "refusing: the upstream tree is missing (pilot/compactst_setup.sh)"; exit 1; fi
   [ -n "${DATASETS:-}" ] || if ! ls "$(dirname "$NAS_ROOT")"/all_datasets/compactst/data/"$(sed "s/chengdu/chengdu_traffic/;s/shenzhen/shenzhen_traffic/" <<<"$DATASET")".dat >/dev/null 2>&1; then echo "refusing: the dataset file of $DATASET is missing (python -m pilot.compactst_data --city $DATASET)"; exit 1; fi
+elif [ "$mode" = newsensorbar ]; then
+  if [ ! -s "$NAS_ROOT/MoGERNN/main.py" ] || [ ! -x "${MOGERNN_VENV:-$HOME/mogernn-venv}/bin/python" ]; then echo "refusing: the released tree of MoGERNN or its venv is missing"; exit 1; fi
 elif [ "$mode" = evost ]; then
   if [ ! -s "$NAS_ROOT/EvoST/main.py" ] || [ ! -x "${EVOST_VENV:-$HOME/evost-venv}/bin/python" ]; then echo "refusing: the upstream tree or its venv is missing (pilot/evost_setup.sh)"; exit 1; fi
   if [ ! -e "$(dirname "$NAS_ROOT")/all_datasets/evoxxl/$DATASET/RawData" ]; then echo "refusing: the files of $DATASET are missing (pilot/evost_setup.sh)"; exit 1; fi
