@@ -15,7 +15,7 @@ echo "UCTB $(git -C "$NAS_ROOT/UCTB" rev-parse --short HEAD)"
 DEPS="$NAS_ROOT/stkopt-deps"
 if [ ! -f "$DEPS/.done" ]; then
   mkdir -p "$DEPS"
-  apptainer exec -B /project,/scratch,/home "$SIF" bash -c "pip freeze | grep -i -E '^(numpy|scipy|pandas)==' > $DEPS/constraints.txt; \
+  apptainer exec --cleanenv -B /project,/scratch,/home "$SIF" bash -c "pip freeze | grep -i -E '^(numpy|scipy|pandas)==' > $DEPS/constraints.txt; \
     pip install -q --target $DEPS -c $DEPS/constraints.txt statsmodels GPUtil wget chinesecalendar workalendar python-dateutil pyyaml"
   touch "$DEPS/.done"
 fi
