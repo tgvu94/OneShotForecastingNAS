@@ -116,6 +116,9 @@
 #                                                          one 8 h job named grp_<DATASET> (JOB_NAME, TIME override); ARMS is a space list of arms
 #                                                          (default: every arm but joint), STRIDE the step between test windows, TIMING=n a cost
 #                                                          run on n windows; needs the chronos venv, the weights and $ROOT/data/groups.npz
+#   pilot/submit.sh fmprior ROOT DATASET                 -> zero-shot Chronos-2 with a profile of the first k days (pilot/fmprior.sbatch,
+#                                                          Survey/experiments/fmprior-plan.md): one 8 h job named fp_<DATASET> (JOB_NAME, TIME
+#                                                          override); RUNS is a space list of form:days, SPLITS of val and test, TIMING=n a cost run
 # Cluster: the resource flags come from $CC_CLUSTER.  Default (Nibi, Fir, Rorqual): one 3g.40gb slice of an H100, 8 CPUs, 32 GB,
 #   account def-rwpazzi_gpu.  trillium: one whole H100 (no slices there; 24 cores and the memory share come with the card),
 #   account def-rwpazzi; Trillium refuses --cpus-per-task, --mem and the slice string.  Submit there from the GPU login node, with
@@ -161,6 +164,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SG_SET, SG_MODULE, SG_EXTRA: ALL carries them
   linear)  name=sg_linear; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/spatialgate_linear_%j.log"); script=pilot/spatialgate_linear.sbatch
            common=(--cpus-per-task=8 --mem=${MEM:-64G} --account=def-rwpazzi_cpu "--export=ALL") ;;   # no GPU; SG_DATASETS is a comma list: ALL carries it
+  fmprior) name=${JOB_NAME:-fp_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmprior_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmprior.sbatch ;;   # RUNS and SPLITS are space lists: ALL carries them
   seriesgroup) name=${JOB_NAME:-grp_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/seriesgroup_${DATASET}_%j.log"); script=pilot/seriesgroup.sbatch ;;   # ARMS is a space list: ALL carries it
   chronos) name=fz_$DATASET; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmroute_chronos_${DATASET}_%j.log"); script=pilot/fmroute_chronos.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # SETTINGS and SPLITS are space lists: ALL carries them
@@ -226,7 +230,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,CITY=$DATASET" ;;   # STEP, ARM, SEED, BRACKETS, SECONDS_CAP, PRIOR, RUNS, SEEDS, STOP_AFTER: ALL carries them
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (fmprior | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -238,6 +242,11 @@ elif [ "$mode" = sgtrain ]; then
 elif [ "$mode" = chronos ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
+  mkdir -p "$ROOT"
+elif [ "$mode" = fmprior ]; then
+  if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
+  if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
+  if [ -z "${RUNS:-}" ]; then echo "refusing: RUNS is empty (pilot/fmprior.sbatch)"; exit 1; fi
   mkdir -p "$ROOT"
 elif [ "$mode" = seriesgroup ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
