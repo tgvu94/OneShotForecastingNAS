@@ -30,7 +30,7 @@ import numpy as np
 CITIES = {   # UCTB dataset and city names; data files <dataset>_<city>.pkl in $STKOPT_DATA
     "metrla": dict(dataset="METR", city="LA", batch=64, thr_dist=5500, thr_corr=0.73),
     "pemsbay": dict(dataset="PEMS", city="BAY", batch=64, thr_dist=5500, thr_corr=0.63),
-    "largestsd": dict(dataset="LargeST", city="SD", batch=16, thr_dist=5500, thr_corr=0.63),
+    "largestsd": dict(dataset="LargeST", city="SD", batch=16, thr_dist=5500, thr_corr=0.63, merge=4),   # 15-minute source file
 }
 UCTB_DEFAULT = dict(lc=6, ld=7, lw=4)      # closeness_len, period_len, trend_len of the UCTB data files of METR-LA and PEMS-BAY
 STMETA_V1 = dict(st_method="GCLSTM", temporal_merge="gal", graph_merge="gal", gcn_k=1, gcn_layers=1, gclstm_layers=1,
@@ -61,7 +61,7 @@ def load(city, lc, ld, lw):
     c = CITIES[city]
     return NodeTrafficLoader(dataset=c["dataset"], city=c["city"], data_range="all", train_data_length="all", test_ratio=0.2,
                              closeness_len=int(lc), period_len=int(ld), trend_len=int(lw), normalize=True, with_tpe=False,
-                             workday_parser=workday, data_dir=os.environ["STKOPT_DATA"], MergeIndex=12, MergeWay="average")
+                             workday_parser=workday, data_dir=os.environ["STKOPT_DATA"], MergeIndex=c.get("merge", 12), MergeWay="average")
 
 
 def n_val(loader):
