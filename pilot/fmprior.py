@@ -47,7 +47,7 @@ def clock(dataset: str, n_rows: int):
     tod, dow = np.asarray(dat[:, 0, 1], dtype=np.float64), np.asarray(dat[:, 0, 2], dtype=np.float64)
     slot = np.rint(tod * per_day).astype(int) % per_day
     dow = (np.rint(dow * 7) if dow.max() <= 1.0 else np.rint(dow)).astype(int) % 7
-    assert (np.diff(slot) % per_day == 1).all(), "the time-of-day channel is not one slot per row"
+    # PEMS-BAY has rows where the clock jumps (gaps in the record), so the slot comes from the channel, not from the row index
     return slot, dow
 
 
@@ -115,7 +115,7 @@ def cmd_forecast(args) -> int:
         print(f"{name} {args.split}: done"); return 0
     pipe = Chronos2Pipeline.from_pretrained(args.model, device_map=args.device)
     wpf = args.windows_per_forward
-    chunk = args.chunk or (wpf * 8 if form != "cov" else max(1, 8192 // N) * 4)
+    chunk = args.chunk or (max(1, 2048 // N) if form != "cov" else max(1, 4096 // N))
     tod = 2 * np.pi * slot / per_day
     cal = {"tod_sin": np.sin(tod).astype(np.float32), "tod_cos": np.cos(tod).astype(np.float32),
            "weekend": (dow >= 5).astype(np.float32)}
@@ -273,8 +273,8 @@ def main(argv=None) -> int:
     p.add_argument("--dataset", required=True, choices=sorted(BASICTS)); p.add_argument("--split", default="test")
     p.add_argument("--form", required=True, choices=FORMS); p.add_argument("--days", type=int, default=0)
     p.add_argument("--out", required=True); p.add_argument("--model", default="amazon/chronos-2"); p.add_argument("--device", default="cuda")
-    p.add_argument("--windows-per-forward", type=int, default=16, help="joint forms: windows (items) per forward pass")
-    p.add_argument("--alone-batch", type=int, default=8192, help="cov: series per forward pass (two per item)")
+    p.add_argument("--windows-per-forward", type=int, default=1, help="joint forms: windows (items) per forward pass; the group attention grows with the square of the series of a batch, 16 windows run out of 80 GB")
+    p.add_argument("--alone-batch", type=int, default=256, help="cov: series per forward pass (two per item)")
     p.add_argument("--chunk", type=int, default=None, help="windows per part file")
     p.add_argument("--limit-windows", type=int, default=None, help="a timing run on this many windows, spread over the split")
     p.add_argument("--rows-file", default=None, help="a .npy file of first target rows, in place of the windows of --split")
