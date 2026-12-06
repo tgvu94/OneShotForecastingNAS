@@ -52,6 +52,12 @@ Line B at pems04: C is +0.55 % against T: **no room**.
 | Oracle, no regulariser: the embedding table alone on 14 days (3 seeds) | 14 | 15.120 ± 0.138 | +6.48 % |
 | Oracle, no regulariser: the embedding table alone on 28 days (3 seeds) | 28 | 14.616 ± 0.063 | +2.93 % |
 | Oracle, no regulariser: the embedding table alone on 35 days (3 seeds) | 35 | 14.371 ± 0.015 | +1.21 % |
+| Shared weights of other cities, variational regulariser with 0.01 KL: a table of zeros, no fit (3 seeds) | 0 | 20.900 ± 0.042 | +47.19 % |
+| Shared weights of other cities, variational regulariser with 0.01 KL: the embedding table alone on 1 days (3 seeds) | 1 | 19.481 ± 0.096 | +37.19 % |
+| Shared weights of other cities, variational regulariser with 0.01 KL: the embedding table alone on 3 days (3 seeds) | 3 | 18.965 ± 0.150 | +33.55 % |
+| Shared weights of other cities, variational regulariser with 0.01 KL: the embedding table alone on 7 days (3 seeds) | 7 | 18.369 ± 0.047 | +29.36 % |
+| Shared weights of other cities, variational regulariser with 0.01 KL: the embedding table alone on 14 days (3 seeds) | 14 | 17.976 ± 0.042 | +26.59 % |
+| Shared weights of other cities, variational regulariser with 0.01 KL: the embedding table alone on 28 days (3 seeds) | 28 | 17.748 ± 0.039 | +24.99 % |
 | Frozen weights of the oracle, variational regulariser: STID on the full training part (3 seeds) | 37.2 | 14.406 ± 0.028 | +1.45 % |
 | Oracle, variational regulariser: the embedding table alone on 1 days (3 seeds) | 1 | 15.084 ± 0.062 | +6.22 % |
 | Oracle, variational regulariser: the embedding table alone on 3 days (3 seeds) | 3 | 14.848 ± 0.032 | +4.56 % |
@@ -64,6 +70,8 @@ Line B at pems04: C is +0.55 % against T: **no room**.
 | Oracle, variational regulariser with 0.01 KL: the embedding table alone on 7 days (3 seeds) | 7 | 14.718 ± 0.017 | +3.65 % |
 | Oracle, variational regulariser with 0.01 KL: the embedding table alone on 14 days (3 seeds) | 14 | 14.507 ± 0.007 | +2.16 % |
 | Oracle, variational regulariser with 0.01 KL: the embedding table alone on 28 days (3 seeds) | 28 | 14.349 ± 0.004 | +1.05 % |
+
+Line M at pems08: the fit on shared weights of other cities at 14 days or less against C (14.594) and against STID on the same days: **stop**.
 
 Line O at pems08, regulariser clu: the oracle at 14 days or less against C (14.594): **no case**.
 
