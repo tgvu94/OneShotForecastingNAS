@@ -56,12 +56,16 @@ def uctb_import():
     return NodeTrafficLoader, STMeta, GraphGenerator, is_work_day_america
 
 
-def load(city, lc, ld, lw):
-    NodeTrafficLoader, _, _, workday = uctb_import()
+def load(city, lc, ld, lw, workday="america"):
+    NodeTrafficLoader, _, _, workday_america = uctb_import()
+    if workday == "china":                  # the parser that UCTB Experiments/STMeta/STMeta_Obj.py uses for every non-bike dataset
+        from UCTB.preprocess.time_utils import is_work_day_china as workday_parser
+    else:
+        workday_parser = workday_america
     c = CITIES[city]
     return NodeTrafficLoader(dataset=c["dataset"], city=c["city"], data_range="all", train_data_length="all", test_ratio=0.2,
                              closeness_len=int(lc), period_len=int(ld), trend_len=int(lw), normalize=True, with_tpe=False,
-                             workday_parser=workday, data_dir=os.environ["STKOPT_DATA"], MergeIndex=c.get("merge", 12), MergeWay="average")
+                             workday_parser=workday_parser, data_dir=os.environ["STKOPT_DATA"], MergeIndex=c.get("merge", 12), MergeWay="average")
 
 
 def n_val(loader):
@@ -129,13 +133,14 @@ def split(loader, fit_part):
     return fit, val
 
 
-def train_eval(loader, LM, city, epochs, seed, fit_part="train"):
+def train_eval(loader, LM, city, epochs, seed, fit_part="train", batch=None, curve=None):
     import tensorflow as tf
     _, STMeta, _, _ = uctb_import()
     np.random.seed(seed)
     import random
     random.seed(seed)
     fit, val = split(loader, fit_part)
+    batch = int(batch or CITIES[city]["batch"])
     work = tempfile.mkdtemp(prefix="stmeta_", dir=os.environ.get("SLURM_TMPDIR") or None)
     t0 = time.time()
     try:
@@ -150,16 +155,19 @@ def train_eval(loader, LM, city, epochs, seed, fit_part="train"):
         hist = model.fit(closeness_feature=fit["closeness"], period_feature=fit["period"], trend_feature=fit["trend"],
                          laplace_matrix=LM, target=fit["y"], external_feature=fit["ef"], sequence_length=seq(fit),
                          output_names=("loss",), evaluate_loss_name="loss", op_names=("train_op",),
-                         batch_size=CITIES[city]["batch"], max_epoch=int(epochs), validate_ratio=0.1,
+                         batch_size=batch, max_epoch=int(epochs), validate_ratio=0.1,
                          early_stop_method="t-test", early_stop_length=EARLY_LEN, early_stop_patience=EARLY_P,
-                         verbose=False, save_model=True, return_outputs=True)
+                         verbose=bool(curve), save_model=True, return_outputs=True)
         t_fit = time.time() - t0
+        if curve:                             # train and validation loss per epoch (UCTB fills the log only when verbose)
+            with open(curve, "w") as f:
+                json.dump([{k: float(v) for k, v in e.items()} for e in hist or []], f)
         model.load("run")
 
         def pred(d, n):
             return model.predict(closeness_feature=d["closeness"], period_feature=d["period"], trend_feature=d["trend"],
                                  laplace_matrix=LM, target=d["y"], external_feature=d["ef"], output_names=("prediction",),
-                                 sequence_length=n, cache_volume=CITIES[city]["batch"])["prediction"]
+                                 sequence_length=n, cache_volume=batch)["prediction"]
         test = dict(closeness=loader.test_closeness, period=loader.test_period, trend=loader.test_trend, y=loader.test_y, ef=loader.test_ef)
         inv = loader.normalizer.inverse_transform
         out = {}
@@ -172,7 +180,7 @@ def train_eval(loader, LM, city, epochs, seed, fit_part="train"):
             out[name + "_mae_masked"] = float(np.mean(np.abs(p[m] - y[m])))
         out.update(epochs_run=len(hist or []), fit_seconds=round(t_fit, 1), seconds=round(time.time() - t0, 1),
                    n_fit=int(seq(fit)), n_val=int(seq(val)), n_test=int(loader.test_sequence_len), nodes=int(loader.station_number),
-                   trainable_vars=int(model.trainable_vars))
+                   trainable_vars=int(model.trainable_vars), batch=batch)
         model._session.close()
         return out
     finally:
@@ -188,6 +196,9 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--fit-part", choices=["train", "full"], default="train")
     ap.add_argument("--out", required=True)
+    ap.add_argument("--batch", type=int, default=None, help="batch size; default the batch of CITIES")
+    ap.add_argument("--workday", choices=["america", "china"], default="america")
+    ap.add_argument("--curve", default=None, help="json file for the loss of each epoch")
     a = ap.parse_args()
     t0 = time.time()
     if a.mode == "export":
@@ -200,15 +211,15 @@ def main():
         return
     if a.mode == "uctb":
         cfg = dict(UCTB_DEFAULT, graph="uctb Distance-Correlation")
-        ld = load(a.city, **UCTB_DEFAULT)
+        ld = load(a.city, workday=a.workday, **UCTB_DEFAULT)
         LM = uctb_graphs(ld, a.city)
     else:
         cfg = json.loads(a.cfg)
-        ld = load(a.city, cfg["lc"], cfg["ld"], cfg["lw"])
+        ld = load(a.city, cfg["lc"], cfg["ld"], cfg["lw"], workday=a.workday)
         LM = knowledge_graphs(ld, cfg)
     t_data = time.time() - t0
-    res = train_eval(ld, LM, a.city, a.epochs, a.seed, a.fit_part)
-    res.update(city=a.city, cfg=cfg, epochs=a.epochs, seed=a.seed, fit_part=a.fit_part, data_seconds=round(t_data, 1),
+    res = train_eval(ld, LM, a.city, a.epochs, a.seed, a.fit_part, a.batch, a.curve)
+    res.update(city=a.city, cfg=cfg, epochs=a.epochs, seed=a.seed, fit_part=a.fit_part, workday=a.workday, data_seconds=round(t_data, 1),
                num_graph=int(LM.shape[0]), job=os.environ.get("SLURM_JOB_ID"), host=os.uname().nodename)
     tmp = a.out + ".tmp"
     with open(tmp, "w") as f:

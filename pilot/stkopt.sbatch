@@ -3,7 +3,9 @@
 #   search   the STKOpt search (pilot.stkopt_search run): CITY, ARM (scratch | warm ...), BRACKETS, SECONDS_CAP, PRIOR (space list of
 #            eval folders), SEED; it stops cleanly after STOP_AFTER seconds (default 7.3 h) and the next job continues
 #   final    final trainings: RUNS, ";" between runs, each "<what> <seed> <fit_part> [epochs]"; <what> is uctb (the default knowledge
-#            of UCTB, step R1), best:<arm> (the best configuration of a search) or a path to a json file with one configuration
+#            of UCTB, step R1), best:<arm> (the best configuration of a search) or a path to a json file with one configuration;
+#            EVAL_ARGS adds options of pilot.stkopt_eval (--batch, --workday); TAG adds a suffix to the output names and writes
+#            the loss of each epoch to <output>.curve.json
 #   export   the arrays of the 60-minute split for STID: $ROOT/data/split.npz
 #   stid     STID with the clock (pilot.stkopt_stid) in the venv of the repo, not in the container: SEEDS (space list)
 # Output: $ROOT/search/<arm>/..., $ROOT/final/<label>_seed<k>_<fit_part>.json, $ROOT/stid/seed<k>.json.  A finished file is skipped.
@@ -32,11 +34,13 @@ case "$STEP" in
         best:*) label="best_${what#best:}"; cfg=$(box python -m pilot.stkopt_search best --root "$ROOT" --arm "${what#best:}" | python3 -c "import json,sys;print(json.dumps(json.load(sys.stdin)['best']))"); args=(one --cfg "$cfg") ;;
         *) label=$(basename "$what" .json); args=(one --cfg "$(cat "$what")") ;;
       esac
+      label="$label${TAG:+_$TAG}"
       out="$ROOT/final/${label}_seed${seed}_${part}.json"
       [ -s "$out" ] && { echo "done: $out"; continue; }
       mkdir -p "$ROOT/final"
       echo "run $label seed $seed $part ${epochs:-3000} ($(( $(date +%s) - t0 )) s)"
       box python -u -m pilot.stkopt_eval "${args[@]}" --city "$CITY" --seed "$seed" --fit-part "$part" --epochs "${epochs:-3000}" --out "$out" \
+        ${EVAL_ARGS:-} ${TAG:+--curve "${out%.json}.curve.json"} \
         > "$ROOT/final/${label}_seed${seed}_${part}.log" 2>&1 || { tail -30 "$ROOT/final/${label}_seed${seed}_${part}.log"; echo "failed: $run"; exit 1; }
       tail -1 "$ROOT/final/${label}_seed${seed}_${part}.log"
     done ;;
