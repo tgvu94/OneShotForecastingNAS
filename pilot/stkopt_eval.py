@@ -44,7 +44,7 @@ def uctb_import():
     """Import the parts of UCTB that STMeta needs without UCTB/__init__.py and UCTB/model/__init__.py, which import every model
     of the toolbox (mxnet, torch, xgboost ...).  STMeta.py imports keras and does not use it."""
     root = os.path.join(os.environ["STKOPT_UCTB"], "UCTB")
-    for name, sub in (("UCTB", ""), ("UCTB.model", "model")):
+    for name, sub in (("UCTB", ""), ("UCTB.model", "model"), ("UCTB.train", "train")):   # train/__init__ imports torch
         m = types.ModuleType(name)
         m.__path__ = [os.path.join(root, sub) if sub else root]
         sys.modules[name] = m
