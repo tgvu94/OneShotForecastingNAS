@@ -63,6 +63,8 @@
 #                                                          one job named weightjoint (JOB_NAME overrides), 4 h (TIME overrides); DATASETS, POOL and SEEDS select the runs; ROOT and DATASET are unused
 #   pilot/submit.sh weightrule [ROOT]                   -> rules that select or weight the fitted models of other cities from the first days of each target (pilot/weightmerge_rule.sbatch):
 #                                                          one job named weightrule (JOB_NAME overrides), 4 h (TIME overrides); DATASETS, POOL, SEEDS and BUDGETS select the runs; ROOT and DATASET are unused
+#   pilot/submit.sh stkopt ROOT DATASET                 -> Survey/experiments/stkopt-plan.md (pilot/stkopt.sbatch): one GPU unit, 8 h (TIME overrides); DATASET metrla | pemsbay | largestsd;
+#                                                          STEP search | final | export | stid selects the work (see the sbatch); job name sk_<STEP>_<ARM>_<DATASET>
 #   pilot/submit.sh weightbudget [ROOT]                 -> fits under a strict budget of days from the released weights and from the merged model (pilot/weightmerge_budget.sbatch):
 #                                                          one job named weightbudget (JOB_NAME overrides), 8 h (TIME overrides); DATASETS, POOL, BUDGETS, SEEDS and SUB select the runs; ROOT and DATASET are unused
 #   pilot/submit.sh tsnnforms [ROOT] DATASET            -> hand forms that add the graph neighbours to TSNN (pilot/tsnn_forms.sbatch): one job
@@ -220,9 +222,11 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # RUNS is a space list: ALL carries it
   patchstg) name=${JOB_NAME:-lc_patchstg}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/largecost_${JOB_NAME:-patchstg}_%j.log"); script=pilot/largecost_patchstg.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;
+  stkopt)  name=${JOB_NAME:-sk_${STEP:-search}_${ARM:-scratch}_$DATASET}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/stkopt_${JOB_NAME:-${STEP:-search}_${ARM:-scratch}_$DATASET}_%j.log"); script=pilot/stkopt.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT,CITY=$DATASET" ;;   # STEP, ARM, SEED, BRACKETS, SECONDS_CAP, PRIOR, RUNS, SEEDS, STOP_AFTER: ALL carries them
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -290,6 +294,13 @@ elif [ "$mode" = newsensorbar ]; then
 elif [ "$mode" = evost ]; then
   if [ ! -s "$NAS_ROOT/EvoST/main.py" ] || [ ! -x "${EVOST_VENV:-$HOME/evost-venv}/bin/python" ]; then echo "refusing: the upstream tree or its venv is missing (pilot/evost_setup.sh)"; exit 1; fi
   if [ ! -e "$(dirname "$NAS_ROOT")/all_datasets/evoxxl/$DATASET/RawData" ]; then echo "refusing: the files of $DATASET are missing (pilot/evost_setup.sh)"; exit 1; fi
+elif [ "$mode" = stkopt ]; then
+  case "$DATASET" in metrla|pemsbay|largestsd) ;; *) echo "refusing: stkopt runs metrla, pemsbay or largestsd"; exit 1 ;; esac
+  if [ "${STEP:-search}" != stid ]; then
+    if [ ! -s "${STKOPT_SIF:-$HOME/scratch/stkopt/sif/tf1.sif}" ] || [ ! -f "$NAS_ROOT/stkopt-deps/.done" ] || [ ! -d "$NAS_ROOT/UCTB/UCTB" ]; then echo "refusing: the container, the packages or UCTB is missing (bash pilot/stkopt_setup.sh)"; exit 1; fi
+  elif [ ! -s "$ROOT/data/split.npz" ]; then echo "refusing: $ROOT/data/split.npz is missing (STEP=export first)"; exit 1; fi
+  if [ "${STEP:-search}" = final ] && [ -z "${RUNS:-}" ]; then echo "refusing: RUNS is empty (pilot/stkopt.sbatch)"; exit 1; fi
+  mkdir -p "$ROOT"
 elif [ "$mode" = infobatch ]; then
   if [ -z "${RUNS:-}" ]; then echo "refusing: RUNS is empty (pilot/infobatch.sbatch)"; exit 1; fi
   if [ ! -s "$NAS_ROOT/InfoBatch/infobatch/infobatch.py" ] || [ ! -s "$NAS_ROOT/LargeST/src/base/engine.py" ]; then echo "refusing: an upstream tree is missing (pilot/infobatch_setup.sh)"; exit 1; fi

@@ -1,0 +1,146 @@
+"""The search of STKOpt [hong2025stkopt]: HYPERBAND over the knowledge space with the KDE generator (pilot.stkopt_space), each
+evaluation one training of STMeta in a subprocess (pilot.stkopt_eval).  Survey/experiments/stkopt-plan.md, Sections 3.2 and 4.
+
+  python -m pilot.stkopt_search run  --root results/stkopt/metrla_h1 --city metrla --arm scratch [--seed 0]
+         [--brackets 4,3] [--seconds-cap 30000] [--stop-after 27000] [--prior DIR ...] [--dry]
+  python -m pilot.stkopt_search best --root results/stkopt/metrla_h1 --arm scratch
+
+Resume: every evaluation writes <root>/search/<arm>/evals/<tag>.json; the driver replays the schedule from the start and skips a
+tag that has a file.  The configurations of a bracket are drawn at its start from a generator seeded by (arm, seed, bracket,
+slot), with the observations of the earlier brackets only, so a replay draws the same configurations; the driver checks this.
+--stop-after ends the job cleanly before the 8 h limit; the next job continues.  --seconds-cap ends the search when the summed
+seconds of its evaluations pass the cap (the arm W of plan Section 4).  --prior names the eval folders of other cities (arm W).
+"""
+import argparse
+import glob
+import json
+import os
+import subprocess
+import sys
+import time
+
+from pilot import stkopt_space as sp
+
+
+def read_evals(folder):
+    out = []
+    for f in sorted(glob.glob(os.path.join(folder, "*.json"))):
+        with open(f) as fh:
+            out.append(json.load(fh))
+    return out
+
+
+def prior_pairs(folders, gen):
+    """(cfg, rank) pairs from the searches of other cities: per city, the evaluations at the largest budget with enough
+    observations, ranked by validation RMSE inside the city."""
+    pairs = []
+    for folder in folders or []:
+        obs = [(e["cfg"], e["val_rmse"], e["epochs"]) for e in read_evals(folder)]
+        budget, rows = gen.model_budget(obs)
+        if rows is None:
+            continue
+        rows.sort(key=lambda r: r[1])
+        n = len(rows)
+        pairs += [(sp.canonical(c), i / max(n - 1, 1)) for i, (c, _) in enumerate(rows)]
+    return pairs
+
+
+def evaluate(root, arm, tag, city, cfg, epochs, seed, dry):
+    out = os.path.join(root, "search", arm, "evals", tag + ".json")
+    if os.path.exists(out):
+        with open(out) as f:
+            res = json.load(f)
+        if sp.key(res["cfg"]) != sp.key(cfg):
+            raise SystemExit(f"replay mismatch at {tag}: stored {res['cfg']} drawn {cfg}")
+        return res, False
+    if dry:
+        return None, True
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    cmd = [sys.executable, "-m", "pilot.stkopt_eval", "one", "--city", city, "--cfg", json.dumps(cfg), "--epochs", str(epochs),
+           "--seed", str(seed), "--out", out]
+    log = os.path.join(root, "search", arm, "logs", tag + ".log")
+    os.makedirs(os.path.dirname(log), exist_ok=True)
+    with open(log, "w") as fh:
+        rc = subprocess.call(cmd, stdout=fh, stderr=subprocess.STDOUT)
+    if rc != 0 or not os.path.exists(out):
+        raise SystemExit(f"evaluation failed: {tag} (log {log})")
+    with open(out) as f:
+        res = json.load(f)
+    res["tag"] = tag
+    with open(out, "w") as f:
+        json.dump(res, f)
+    return res, True
+
+
+def run(a):
+    gen = sp.KDEGenerator()
+    prior = prior_pairs(a.prior, gen)
+    brackets = [int(x) for x in a.brackets.split(",")] if a.brackets else None
+    sched = sp.schedule(brackets=brackets)
+    observations = []          # (cfg, val_rmse, epochs) of finished evaluations, in schedule order
+    spent, t0, n_new, n_todo = 0.0, time.time(), 0, 0
+    for s, n_s, rungs in sched:
+        obs_at_start = list(observations)
+        configs = []
+        for j in range(n_s):
+            rng = sp.rng_for(a.arm, a.seed, s, j)
+            cfg, how = gen.sample(obs_at_start, rng, prior=prior)
+            configs.append((j, cfg, how))
+        alive = configs
+        for i, (n_i, r_i) in enumerate(rungs):
+            results = []
+            for j, cfg, how in alive[:n_i]:
+                if a.seconds_cap and spent >= a.seconds_cap:
+                    print(json.dumps(dict(stop="seconds cap", spent=round(spent))))
+                    return
+                if a.stop_after and time.time() - t0 > a.stop_after:
+                    print(json.dumps(dict(stop="job time", new=n_new)))
+                    return
+                tag = f"s{s}_i{i}_j{j:03d}"
+                res, new = evaluate(a.root, a.arm, tag, a.city, cfg, r_i, a.seed, a.dry)
+                if res is None:
+                    n_todo += 1
+                    results.append((j, cfg, how, float("inf")))
+                    continue
+                n_new += int(new)
+                spent += res["seconds"]
+                observations.append((cfg, res["val_rmse"], r_i))
+                results.append((j, cfg, how, res["val_rmse"]))
+                if new:
+                    print(json.dumps(dict(tag=tag, how=how, epochs=r_i, run=res["epochs_run"], val=round(res["val_rmse"], 4),
+                                          test=round(res["test_rmse"], 4), sec=res["seconds"], spent_h=round(spent / 3600, 2))), flush=True)
+            results.sort(key=lambda r: r[3])
+            keep = n_i // 3 if i + 1 < len(rungs) else 0
+            alive = [(j, cfg, how) for j, cfg, how, _ in results[:max(keep, 1)]]
+    print(json.dumps(dict(done=True, new=n_new, todo=n_todo, spent_h=round(spent / 3600, 2), epochs=sp.total_epochs(sched))))
+
+
+def best(a):
+    ev = read_evals(os.path.join(a.root, "search", a.arm, "evals"))
+    if not ev:
+        raise SystemExit("no evaluations")
+    top = max(e["epochs"] for e in ev)
+    rows = sorted((e for e in ev if e["epochs"] == top), key=lambda e: e["val_rmse"])
+    spent = sum(e["seconds"] for e in ev)
+    print(json.dumps(dict(arm=a.arm, evaluations=len(ev), budget=top, gpu_hours=round(spent / 3600, 2), best=rows[0]["cfg"],
+                          val_rmse=rows[0]["val_rmse"], test_rmse=rows[0]["test_rmse"], tag=rows[0].get("tag"))))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=["run", "best"])
+    ap.add_argument("--root", required=True)
+    ap.add_argument("--city")
+    ap.add_argument("--arm", default="scratch")
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--brackets", default=None)
+    ap.add_argument("--seconds-cap", type=float, default=None)
+    ap.add_argument("--stop-after", type=float, default=None)
+    ap.add_argument("--prior", nargs="*", default=None)
+    ap.add_argument("--dry", action="store_true")
+    a = ap.parse_args()
+    run(a) if a.mode == "run" else best(a)
+
+
+if __name__ == "__main__":
+    main()
