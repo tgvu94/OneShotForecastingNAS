@@ -292,9 +292,10 @@ def selector(ds: str, days: int, form: str, seed: int, epoch: int, shift: float,
     import torch
     from pilot.fmroute_neural import build, inputs, logits_of, mae_logits
     mean, std = scale(days, data)
-    model = build(d["y"].shape[2], form)
-    model.load_state_dict(torch.load(ndir(ds, days) / f"{form}_s{seed}" / f"epoch{epoch:02d}.pt", map_location="cpu"))
-    return mae_logits(logits_of(model, inputs(d, mean, std), torch.device("cpu")), shift, d)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = build(d["y"].shape[2], form).to(device)
+    model.load_state_dict(torch.load(ndir(ds, days) / f"{form}_s{seed}" / f"epoch{epoch:02d}.pt", map_location=device))
+    return mae_logits(logits_of(model, inputs(d, mean, std), device), shift, d)
 
 
 def cell(vals) -> str:
