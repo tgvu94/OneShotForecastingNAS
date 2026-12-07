@@ -34,15 +34,15 @@ F-b: smallest budget at or below T: None days; pass (30 days or less): False.
 
 T = 1.5654, sigma_seed = 0.0011.  Plain Chronos-2 = 1.5698 (+0.29 % against T); stored joint forecast of fmroute = 1.5698 (check R0: |diff| 0.00000).
 
-Clock covariates (0 days): nan (+nan % against plain).
+Clock covariates (0 days): 1.5684 (-0.09 % against plain).
 
 | Days | res | cov | chosen form against plain | chosen form against T | STID on the days | best plain blend of STID and Chronos-2 |
 |---|---|---|---|---|---|---|
 | 1 | nan | nan | +nan (+nan %) | +nan % | 2.4615 | 1.9040 |
-| 3 | nan | nan | +nan (+nan %) | +nan % | 2.1261 | 1.5791 |
+| 3 | 1.6233 | 1.6225 | +0.0527 (+3.35 %) | +3.65 % | 2.1261 | 1.5791 |
 | 7 | 1.6344 | 1.5798 | +0.0099 (+0.63 %) | +0.92 % | 2.0245 | 1.5822 |
-| 14 | nan | nan | +nan (+nan %) | +nan % | 1.8709 | 1.5899 |
-| 30 | nan | nan | +nan (+nan %) | +nan % | 1.7644 | 1.5769 |
+| 14 | 1.6179 | 1.5796 | +0.0098 (+0.62 %) | +0.91 % | 1.8709 | 1.5899 |
+| 30 | 1.6028 | 1.5765 | +0.0067 (+0.43 %) | +0.71 % | 1.7644 | 1.5769 |
 | 60 | nan | nan | +nan (+nan %) | +nan % | 1.6944 | 1.5536 |
 
 F-a: plain minus the chosen form at 7 days = -0.0099; 2 sigma_seed = 0.0022; pass: False.
