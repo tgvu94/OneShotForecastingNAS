@@ -18,6 +18,8 @@ stid   forecasts of the stored BasicTS runs (no GPU): STID of checkpoints/STID_b
        (checkpoints/STID_embedfit/<NAME>/full_s<seed>, pilot/basicts_stid_embedfit.py with EMBED_DAYS=0).
 train  the neural selector of pilot.fmroute_neural (same inputs, forms, schedule) on one budget: fit on the out-of-fold
        forecasts, log of the MAE on the early-stop windows per epoch and shift.  Selector seed k reads STID seed k.
+flexst the MAE of the stored forecasts of pilot/flexst_budget.py on the common test windows, on the cluster that holds them
+       (--windows gives the number of common windows per city); the table reads the small files, not the forecasts.
 table  every row on the common test windows; the form, the epoch and the shift of the selector are chosen on the early-stop
        windows of the budget; the lines of the plan.  FlexST rows: the stored forecasts of pilot/flexst_budget.py, if present.
 """
@@ -261,6 +263,42 @@ def cmd_train(args, basicts: Path) -> int:
     return 0
 
 
+# -------------------------------------------------------------------------------------------------------------- flexst
+def cmd_flexst(args) -> int:
+    """The masked MAE of each stored forecast of pilot/flexst_budget.py on the last --windows windows of the test part (the common
+    test windows), from the record of the FlexST tree.  Writes common_<tag>.json beside each forecast; the table reads them."""
+    up = Path(os.environ["NAS_ROOT"]) / "FlexST"
+    for ds in args.datasets:
+        shape = tuple(json.load(open(up / "data" / "adj_mx" / f"{ds}.json"))["shape"])
+        data = np.memmap(up / "data" / "data" / f"{ds}.dat", dtype="float32", mode="r", shape=shape)
+        n, Wc = shape[0], args.windows[args.datasets.index(ds)]
+        r = n - H - Wc + 1 + np.arange(Wc)
+        y = np.asarray(data[int(r[0]):, :, 0])[(r - int(r[0]))[:, None] + np.arange(H)[None]].astype(np.float64)
+        v = y != 0
+        for f in sorted(glob.glob(str(Path(args.flexst) / ds / "forecast_test_*.npy"))):
+            p = np.load(f, mmap_mode="r")
+            assert p.shape[0] == int(n * 0.2) - 2 * H + 1, p.shape
+            mae = float(np.abs(np.asarray(p[-Wc:], dtype=np.float64) - y)[v].mean())
+            tag = os.path.basename(f)[len("forecast_test_"):-4]
+            json.dump({"dataset": ds, "tag": tag, "windows": int(Wc), "valid_share": float(v.mean()), "mae": mae},
+                      open(Path(args.flexst) / ds / f"common_{tag}.json", "w"), indent=2)
+            print(ds, tag, f"{mae:.4f}")
+    return 0
+
+
+def flexst_mae(fx: Path, tag: str, base: dict):
+    """The MAE of a FlexST run on the common test windows: from common_<tag>.json, or from the forecast itself; None if absent."""
+    Wc = len(base["rows"])
+    if (fx / f"common_{tag}.json").exists():
+        j = json.load(open(fx / f"common_{tag}.json"))
+        assert j["windows"] == Wc and abs(j["valid_share"] - float(base["v"].mean())) < 1e-9, "the common windows differ"
+        return j["mae"]
+    if (fx / f"forecast_test_{tag}.npy").exists():
+        d = dict(base); d["S"] = np.load(fx / f"forecast_test_{tag}.npy")[-Wc:].astype(np.float64)
+        return blend(0.0, d)
+    return None
+
+
 # --------------------------------------------------------------------------------------------------------------- table
 def blend(w, d: dict) -> float:
     return float(np.abs(w * d["C"] + (1 - w) * d["S"] - d["y"])[d["v"]].mean())
@@ -323,10 +361,7 @@ def cmd_table(args, basicts: Path) -> int:
         t, sig = float(np.mean(T)), float(np.std(T, ddof=1))
         Cm = blend(1.0, base)
         fx = Path(args.flexst) / ds
-        nofit = None
-        if (fx / "forecast_test_nofit.npy").exists():
-            d = dict(base); d["S"] = np.load(fx / "forecast_test_nofit.npy")[-Wc:].astype(np.float64)
-            nofit = blend(0.0, d)
+        nofit = flexst_mae(fx, "nofit", base)
         L += [f"## {ds}", "", f"Common test windows: {Wc}.  Valid share of the targets: {base['v'].mean():.4f}.  Full training part: {FULL_DAYS[ds]} days.", "",
               "| Row with no budget | MAE | Against T |", "|---|---|---|",
               f"| T, stid on the full training part | {cell(T)} | +0.00 % |", f"| C, chronos2, zero-shot | {Cm:.4f} | {100 * (Cm / t - 1):+.2f} % |"]
@@ -355,10 +390,9 @@ def cmd_table(args, basicts: Path) -> int:
                 if ch:
                     c = ch["forms"][ch["chosen"]]
                     r["selector"].append(selector(ds, b, ch["chosen"], s, c["epoch"], c["shift"], d, data))
-                g = fx / f"forecast_test_days{b}_seed{s}.npy"
-                if g.exists():
-                    e = dict(base); e["S"] = np.load(g)[-Wc:].astype(np.float64)
-                    r["flexst"].append(blend(0.0, e))
+                g = flexst_mae(fx, f"days{b}_seed{s}", base)
+                if g is not None:
+                    r["flexst"].append(g)
             if not r["stid"]:
                 continue
             P = min(float(np.mean(r[k])) for k in ("mean", "weight") if len(r[k]))
@@ -368,7 +402,7 @@ def cmd_table(args, basicts: Path) -> int:
             city["budgets"][str(b)] = {"rows": r, "weights": ws, "fit windows of the weight": fitw, "choice": ch, "P": P, "best of our rows": ours,
                                        "plain blend reaches T": bool(P <= t), "selector reaches T": None if sel is None else bool(sel <= t),
                                        "selector below P by more than 2 sigma_seed": None if sel is None else bool(P - sel > 2 * sig),
-                                       "selector below flexst": None if sel is None or F is None else bool(sel < F),
+                                       "selector below flexst": None if sel is None or F is None else bool(sel < F), "flexst": F,
                                        "flexst below our rows by more than 2 sigma_seed": None if F is None else bool(ours - F > 2 * sig)}
             cs = "absent" if not ch else (f"{cell(r['selector'])} ({ch['chosen']}, {ch['forms'][ch['chosen']]['epoch']}, {ch['forms'][ch['chosen']]['shift']:+.2f}; "
                                           f"{ch['forms'][ch['chosen']]['fit_windows']}, {ch['forms'][ch['chosen']]['choice_windows']})")
@@ -376,15 +410,22 @@ def cmd_table(args, basicts: Path) -> int:
                      f"{100 * (ours / t - 1):+.2f} % | {'absent' if sel is None else f'{(P - sel) / sig:+.1f}'} | {'absent' if F is None else f'{(F - ours) / sig:+.1f}'} |")
         res.append(city)
         B = city["budgets"]
+        Fs = sorted((int(k), v["flexst"]) for k, v in B.items() if v["flexst"] is not None)
+
+        def below_f(k, v):   # the selector against FlexST at the same budget, or at the next larger budget that has a FlexST row
+            nxt = [f for kk, f in Fs if kk >= int(k)]
+            return bool(nxt) and float(np.mean(v["rows"]["selector"])) < nxt[0]
+        ok = lambda k, v: bool(v["selector reaches T"] and v["selector below P by more than 2 sigma_seed"] and below_f(k, v))   # noqa: E731
         flags[ds] = {"plain_14": any(v["plain blend reaches T"] for k, v in B.items() if int(k) <= 14),
-                     "pass_21": any(v["selector reaches T"] and v["selector below P by more than 2 sigma_seed"] and v["selector below flexst"] for k, v in B.items() if int(k) <= 21),
-                     "pass_28": any(v["selector reaches T"] and v["selector below P by more than 2 sigma_seed"] and v["selector below flexst"] for k, v in B.items() if int(k) <= 28),
-                     "flexst_every": all(v["flexst below our rows by more than 2 sigma_seed"] for v in B.values()) if B and all(v["flexst below our rows by more than 2 sigma_seed"] is not None for v in B.values()) else None}
+                     "flexst rows": len(Fs),
+                     "pass_21": any(ok(k, v) for k, v in B.items() if int(k) <= 21) if Fs else None,
+                     "pass_28": any(ok(k, v) for k, v in B.items() if int(k) <= 28) if Fs else None,
+                     "flexst_every": all(v["flexst below our rows by more than 2 sigma_seed"] for v in B.values() if v["flexst"] is not None) if Fs else None}
         L += ["", f"Lines at this city: {json.dumps(flags[ds])}", ""]
     f = list(flags.values())
     lines = {"reference, no case in error": all(x["flexst_every"] for x in f) if all(x["flexst_every"] is not None for x in f) else None,
              "no room for a method": all(x["plain_14"] for x in f),
-             "selector": "pass" if all(x["pass_21"] for x in f) else "weak pass" if all(x["pass_28"] for x in f) or any(x["pass_21"] for x in f) else "stop"}
+             "selector": None if any(x["pass_21"] is None for x in f) else "pass" if all(x["pass_21"] for x in f) else "weak pass" if all(x["pass_28"] for x in f) or any(x["pass_21"] for x in f) else "stop"}
     L += [f"**Lines: {json.dumps(lines)}**", ""]
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -396,7 +437,8 @@ def cmd_table(args, basicts: Path) -> int:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=("rows", "stid", "train", "table"))
+    ap.add_argument("cmd", choices=("rows", "stid", "train", "table", "flexst"))
+    ap.add_argument("--windows", nargs="+", type=int, help="flexst: the number of common test windows per city of --datasets")
     ap.add_argument("--dataset", choices=sorted(NAME))
     ap.add_argument("--datasets", nargs="+", choices=sorted(NAME), default=sorted(NAME))
     ap.add_argument("--days", nargs="+", type=int, default=[1, 3, 7, 14, 21, 28])
@@ -415,6 +457,8 @@ def main(argv=None) -> int:
         return cmd_rows(args)
     if args.cmd == "stid":
         return cmd_stid(args)
+    if args.cmd == "flexst":
+        return cmd_flexst(args)
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
     basicts = Path(args.basicts or Path(os.environ["NAS_ROOT"]) / "BasicTS")
     return {"train": cmd_train, "table": cmd_table}[args.cmd](args, basicts)
