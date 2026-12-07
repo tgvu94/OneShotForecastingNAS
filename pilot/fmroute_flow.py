@@ -267,9 +267,12 @@ def blend(w, d: dict) -> float:
 
 
 def city_weight(ds: str, days: int, seed: int, data):
+    rows, fit = budget_rows(days)
+    allw = np.arange(fit - H, rows - 2 * H + 1)
+    n_has = int((chronos_budget(ds)[0][np.minimum(allw + H, len(chronos_budget(ds)[0]) - 1)] >= 0).sum())
+    if n_has < MIN_FIT:                                                       # at 1 day no early-stop window has a forecast of Chronos-2
+        return None, n_has
     d = stop_part(ds, days, seed, data)
-    if len(d["rows"]) < MIN_FIT:
-        return None, int(len(d["rows"]))
     return float(GRID[int(np.argmin([blend(w, d) for w in GRID]))]), int(len(d["rows"]))
 
 
