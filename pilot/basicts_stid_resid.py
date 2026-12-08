@@ -13,7 +13,8 @@
 # 12 target rows inside the last fifth; the scaler reads the first four fifths.  The forecast of Chronos-2 for a window reads
 # the week before its first target row only, so no row after the budget is read before the test part.
 # The forecast of Chronos-2 goes into the sample as channel 3 of the inputs, in the z-score of the scaler.  The loss is the
-# stock masked MAE of the final forecast, so the arms add and resid learn the residual of Chronos-2.
+# stock masked MAE of the final forecast, so the arms add and resid learn the residual of Chronos-2.  The target gets the same channel 3,
+# because the runner selects FORWARD_FEATURES of the target as well; nothing reads it there.
 import os
 import sys
 
@@ -96,6 +97,8 @@ class ResidDataset(TimeSeriesForecastingDataset):
         c = np.array(self.fc[self.pos[self.offset + self.input_len + i]], dtype=np.float32)          # [12, sensors], raw unit
         c = np.nan_to_num((c - self.mean) / self.std).astype(np.float32)                             # a NaN forecast is the mean
         sample['inputs'] = np.concatenate([np.asarray(sample['inputs'], dtype=np.float32), c[..., None]], axis=-1)
+        # the runner selects FORWARD_FEATURES of the target too; the loss and the metrics read channel 0 of the target only
+        sample['target'] = np.concatenate([np.asarray(sample['target'], dtype=np.float32), c[..., None]], axis=-1)
         return sample
 
 
