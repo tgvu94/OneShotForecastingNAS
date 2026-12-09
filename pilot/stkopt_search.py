@@ -8,7 +8,7 @@ evaluation one training of STMeta in a subprocess (pilot.stkopt_eval).  Survey/e
 Resume: every evaluation writes <root>/search/<arm>/evals/<tag>.json; the driver replays the schedule from the start and skips a
 tag that has a file.  The configurations of a bracket are drawn at its start from a generator seeded by (arm, seed, bracket,
 slot), with the observations of the earlier brackets only, so a replay draws the same configurations; the driver checks this.
---stop-after ends the job cleanly before the 8 h limit; the next job continues.  --seconds-cap ends the search when the summed
+--stop-after ends the job cleanly before the 8 h limit, and --hard-limit stops before a training that is expected to pass it; the next job continues.  --seconds-cap ends the search when the summed
 seconds of its evaluations pass the cap (the arm W of plan Section 4).  --prior names the eval folders of other cities (arm W).
 """
 import argparse
@@ -79,6 +79,7 @@ def run(a):
     sched = sp.schedule(brackets=brackets)
     observations = []          # (cfg, val_rmse, epochs) of finished evaluations, in schedule order
     spent, t0, n_new, n_todo = 0.0, time.time(), 0, 0
+    rate = [0.0, 0]            # seconds and epochs of all evaluations, for the expected time of the next training
     for s, n_s, rungs in sched:
         obs_at_start = list(observations)
         configs = []
@@ -93,8 +94,10 @@ def run(a):
                 if a.seconds_cap and spent >= a.seconds_cap:
                     print(json.dumps(dict(stop="seconds cap", spent=round(spent))))
                     return
-                if a.stop_after and time.time() - t0 > a.stop_after:
-                    print(json.dumps(dict(stop="job time", new=n_new)))
+                elapsed = time.time() - t0
+                expect = 1.2 * r_i * rate[0] / rate[1] if rate[1] else 0.0     # seconds of this training at the mean rate so far
+                if a.stop_after and (elapsed > a.stop_after or elapsed + expect > a.hard_limit):
+                    print(json.dumps(dict(stop="job time", new=n_new, elapsed=round(elapsed), expect=round(expect))))
                     return
                 tag = f"s{s}_i{i}_j{j:03d}"
                 res, new = evaluate(a.root, a.arm, tag, a.city, cfg, r_i, a.seed, a.dry)
@@ -104,6 +107,7 @@ def run(a):
                     continue
                 n_new += int(new)
                 spent += res["seconds"]
+                rate[0] += res["seconds"]; rate[1] += max(res.get("epochs_run") or r_i, 1)
                 observations.append((cfg, res["val_rmse"], r_i))
                 results.append((j, cfg, how, res["val_rmse"]))
                 if new:
@@ -136,6 +140,8 @@ def main():
     ap.add_argument("--brackets", default=None)
     ap.add_argument("--seconds-cap", type=float, default=None)
     ap.add_argument("--stop-after", type=float, default=None)
+    ap.add_argument("--hard-limit", type=float, default=28200,
+                    help="with --stop-after: do not start a training that is expected to end after this many seconds of job time")
     ap.add_argument("--prior", nargs="*", default=None)
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
