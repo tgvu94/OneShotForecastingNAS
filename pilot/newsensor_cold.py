@@ -10,8 +10,8 @@ same stream) and adds arms only.  Called by `python -m pilot.evost_run maintain 
 Environment:
   EVOST_UPSTREAM        the upstream tree (default: ../EvoST beside this repository)
   NEWSENSOR_HISTORIES   the histories of the curve in windows (default "0,64,256,512,1024,2048")
-  NEWSENSOR_PARTS       a space list of `curve`, `oracle`, `method` and `blend` (default: `curve oracle`; the study names
-                        `newsensor_method` and `newsensor_blend` of the runner set `method` and `blend`)
+  NEWSENSOR_PARTS       a space list of `curve`, `oracle`, `method`, `blend` and `guard` (default: `curve oracle`; the study
+                        names `newsensor_method`, `newsensor_blend` and `newsensor_guard` of the runner set the last three)
   NEWSENSOR_BLEND_ARMS  the arms of the part `blend` among ser, mix, res (default: the three)
                         mix: stat + gamma x (ser - stat), one gamma per history from the established sensors by leave-one-out
                         res: ser + a kernel ridge map from the static data to the row that the series fit does not explain
@@ -37,6 +37,11 @@ Part `method`: an identity in closed form, with no pass through the model.
                         fit on the established sensors.  The kernel and the ridge weight come from the leave-one-out
                         error over the established sensors.  A new sensor with no static data gets the mean row.
   Baselines in the same run: c0_mean, c0_geo0, c64_mean and c<h>_prof0.
+
+Part `guard`: the split read (plan, Section 5e).
+  c<h>_<scheme>_split   the forecast of a new sensor comes from the pass on all sensors with the table of <scheme>; the forecast
+                        of an established sensor comes from a pass on the established sensors alone, as in the arm konly.
+  Arms: konly, c0_stat_split, c<h>_res_split for h in 64, 256, 512, and the arms of the part `blend` without mix.
 """
 import json
 import os
@@ -62,6 +67,7 @@ TARGET, ORACLE_H, DONORS = (e16.FULL, 'pinit'), 64, 20
 ORACLE = ('tgt', 'proj', 'proja')
 METHOD, METHOD_H, CANDIDATES = ('ser', 'stat', 'mix', 'res'), (64, 256, 1024), 100
 BLEND_H, BLEND_ARMS = (64, 256, 512), tuple(os.environ.get('NEWSENSOR_BLEND_ARMS', 'ser mix res').split())
+RELEASED, SPLIT = ('mean', 'geo0', 'prof0', 'pinit'), '_split'
 STATIC_GRID = dict(sigma_km=(1., 3., 10., 30.), other_type=(0., .3, 1.), other_road=(.3, 1.), offset=(0., .1), ridge=(1e-3, 1e-2, 1e-1, 1., 10.))
 
 
@@ -292,6 +298,7 @@ class NewSensorBundle(c17.ColdBundle):
         return self._anchor[h]
 
     def cold_table(self, h, scheme, device):
+        scheme = scheme.removesuffix(SPLIT)
         key = (h, scheme)
         if scheme in METHOD:
             if key not in self._cold:
@@ -330,6 +337,28 @@ class NewSensorBundle(c17.ColdBundle):
             self._cold[key] = full.contiguous()
         return self._cold[key]
 
+    def _forward(self, key, x_raw, device, sub):
+        cold = c17.parse(key[3])
+        if cold is None or not cold[1].endswith(SPLIT):
+            return super()._forward(key, x_raw, device, sub)
+        self.cold_table(cold[0], cold[1], device)                                     # the fit of the table is not a part of the timed pass
+        sync = lambda: torch.cuda.synchronize() if device.type == 'cuda' else None
+        began = time.time()
+        out = super()._forward(key, x_raw, device, sub)
+        sync()
+        middle = time.time()
+        K, _ = self.split(device)
+        x = g.normalize_x(x_raw, *self.norm[key[2]]).to(device)
+        model, ek = self.model(key[1], device), self.mature(device)
+        for i in range(0, len(x), sub):
+            out[i:i + sub, K.to(out.device)] = model(x[i:i + sub][:, K], ek).to(out.dtype).to(out.device)
+        sync()
+        record = self.info.setdefault('split_seconds', dict(all_sensors=0., established_alone=0., windows=0))
+        record['all_sensors'] += middle - began
+        record['established_alone'] += time.time() - middle
+        record['windows'] += len(x)
+        return out
+
 
 def arms_of(B, seed):
     B.seed = seed
@@ -362,10 +391,16 @@ def arms_of(B, seed):
     if 'blend' in PARTS:
         static = (B.path.parent.parent / 'static' / B.path.name).exists()
         assert static, 'the part blend needs the static bundle'
-        wanted = [(0, 'mean'), (0, 'geo0'), (0, 'stat')] + [(h, s) for h in BLEND_H for s in ('mean', 'geo0', 'prof0', 'pinit') + BLEND_ARMS]
+        wanted = [(0, 'mean'), (0, 'geo0'), (0, 'stat')] + [(h, s) for h in BLEND_H for s in RELEASED + BLEND_ARMS]
         wanted += [(1024, s) for s in ('prof0', 'pinit', 'ser')]
         names = {a['name'] for a in arms}
         arms += [cold(h, s) for h, s in wanted if 'c%d_%s' % (h, s) not in names and (geo or s != 'geo0')]
+    if 'guard' in PARTS:
+        assert (B.path.parent.parent / 'static' / B.path.name).exists(), 'the part guard needs the static bundle'
+        wanted = [(0, s) for s in ('mean', 'geo0', 'stat', 'stat' + SPLIT)] + [(h, s) for h in BLEND_H for s in RELEASED + ('ser', 'res', 'res' + SPLIT)]
+        wanted += [(1024, s) for s in ('prof0', 'pinit', 'ser')]
+        names = {a['name'] for a in arms}
+        arms += [arm('konly', B.old, 'konly')] + [cold(h, s) for h, s in wanted if 'c%d_%s' % (h, s) not in names and (geo or s != 'geo0')]
     return arms
 
 
