@@ -64,9 +64,9 @@ def main():
         for a in OURS:
             if all(has('c%d_%s' % (h, a)) for h in (64, 256)):
                 cells[a] += [mean('c%d_%s' % (h, a)) for h in (64, 256)]
-        gam = ['%d windows: gamma %.2f' % (int(k.split('@')[1]), v['gamma']) for k, v in sorted(out['info'].items(), key=lambda kv: int(kv[0].split('@')[1])) if k.startswith('mix@')]
+        gam = ['%d windows: gamma %.2f' % (int(k.split('@')[1]), v['gamma']) for k, v in sorted(((k, v) for k, v in out['info'].items() if '@' in k), key=lambda kv: int(kv[0].split('@')[1])) if k.startswith('mix@')]
         res = ['%d windows: residual %.2f of the row, leave-one-out error of its map %.2f' % (int(k.split('@')[1]), v['residual_to_row_norm'], v['leave_one_out_relative_error'])
-               for k, v in sorted(out['info'].items(), key=lambda kv: int(kv[0].split('@')[1])) if k.startswith('res@')]
+               for k, v in sorted(((k, v) for k, v in out['info'].items() if '@' in k), key=lambda kv: int(kv[0].split('@')[1])) if k.startswith('res@')]
         lines += [''] + (['`mix` (first seed): ' + '; '.join(gam) + '.'] if gam else []) + (['`res` (first seed): ' + '; '.join(res) + '.'] if res else [])
         if opt.arm:
             M = lambda h: 'c%d_%s' % (h, opt.arm)
