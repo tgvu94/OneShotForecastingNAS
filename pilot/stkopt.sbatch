@@ -8,6 +8,9 @@
 #            the loss of each epoch to <output>.curve.json
 #   export   the arrays of the 60-minute split for STID: $ROOT/data/split.npz
 #   stid     STID with the clock (pilot.stkopt_stid) in the venv of the repo, not in the container: SEEDS (space list)
+#   stidgrid every configuration of the windows with STID (plan Section 8, arm B): PART, PARTS, SEED -> $ROOT/stidgrid/grid/
+#   stidfinal STID with one configuration: CFG (json {lc, ld, lw}), LABEL, SEEDS -> $ROOT/stidgrid/final/<LABEL>_seed<k>.json
+#   search reads TRANSFER (warm | meta; meta is control A of plan Section 8)
 # Output: $ROOT/search/<arm>/..., $ROOT/final/<label>_seed<k>_<fit_part>.json, $ROOT/stid/seed<k>.json.  A finished file is skipped.
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
 echo "start $(date -Is) host $(hostname) step $STEP city $CITY root $ROOT commit $(git rev-parse --short HEAD)"
@@ -23,7 +26,7 @@ case "$STEP" in
   search)
     box python -u -m pilot.stkopt_search run --root "$ROOT" --city "$CITY" --arm "${ARM:-scratch}" --seed "${SEED:-0}" \
         --stop-after "${STOP_AFTER:-26300}" ${BRACKETS:+--brackets "$BRACKETS"} ${SECONDS_CAP:+--seconds-cap "$SECONDS_CAP"} \
-        ${PRIOR:+--prior $PRIOR} || exit 1
+        ${PRIOR:+--prior $PRIOR} ${TRANSFER:+--transfer "$TRANSFER"} || exit 1
     box python -m pilot.stkopt_search best --root "$ROOT" --arm "${ARM:-scratch}" || true ;;
   final)
     IFS=';' read -ra runs <<< "$RUNS"
@@ -52,6 +55,15 @@ case "$STEP" in
       out="$ROOT/stid/seed$seed.json"
       [ -s "$out" ] && { echo "done: $out"; continue; }
       python -u -m pilot.stkopt_stid --npz "$ROOT/data/split.npz" --seed "$seed" --out "$out" || exit 1
+    done ;;
+  stidgrid)
+    python -u -m pilot.stkopt_stid --npz "$ROOT/data/split.npz" --grid "$ROOT/stidgrid/grid" --part "${PART:-0}" --parts "${PARTS:-1}" \
+        --seed "${SEED:-0}" || exit 1 ;;
+  stidfinal)
+    for seed in ${SEEDS:-0 1 2}; do
+      out="$ROOT/stidgrid/final/${LABEL}_seed$seed.json"
+      [ -s "$out" ] && { echo "done: $out"; continue; }
+      python -u -m pilot.stkopt_stid --npz "$ROOT/data/split.npz" --cfg "$CFG" --seed "$seed" --out "$out" || exit 1
     done ;;
   *) echo "unknown STEP $STEP"; exit 1 ;;
 esac

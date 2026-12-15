@@ -328,10 +328,13 @@ elif [ "$mode" = evost ]; then
   if [ ! -e "$(dirname "$NAS_ROOT")/all_datasets/evoxxl/$DATASET/RawData" ]; then echo "refusing: the files of $DATASET are missing (pilot/evost_setup.sh)"; exit 1; fi
 elif [ "$mode" = stkopt ]; then
   case "$DATASET" in metrla|pemsbay|largestsd) ;; *) echo "refusing: stkopt runs metrla, pemsbay or largestsd"; exit 1 ;; esac
-  if [ "${STEP:-search}" != stid ]; then
-    if [ ! -s "${STKOPT_SIF:-$HOME/scratch/stkopt/sif/tf1.sif}" ] || [ ! -f "$NAS_ROOT/stkopt-deps/.done" ] || [ ! -d "$NAS_ROOT/UCTB/UCTB" ]; then echo "refusing: the container, the packages or UCTB is missing (bash pilot/stkopt_setup.sh)"; exit 1; fi
-  elif [ ! -s "$ROOT/data/split.npz" ]; then echo "refusing: $ROOT/data/split.npz is missing (STEP=export first)"; exit 1; fi
+  case "${STEP:-search}" in
+    stid|stidgrid|stidfinal) if [ ! -s "$ROOT/data/split.npz" ]; then echo "refusing: $ROOT/data/split.npz is missing (STEP=export first)"; exit 1; fi ;;
+    *) if [ ! -s "${STKOPT_SIF:-$HOME/scratch/stkopt/sif/tf1.sif}" ] || [ ! -f "$NAS_ROOT/stkopt-deps/.done" ] || [ ! -d "$NAS_ROOT/UCTB/UCTB" ]; then echo "refusing: the container, the packages or UCTB is missing (bash pilot/stkopt_setup.sh)"; exit 1; fi ;;
+  esac
   if [ "${STEP:-search}" = final ] && [ -z "${RUNS:-}" ]; then echo "refusing: RUNS is empty (pilot/stkopt.sbatch)"; exit 1; fi
+  if [ "${STEP:-search}" = stidfinal ] && { [ -z "${CFG:-}" ] || [ -z "${LABEL:-}" ]; }; then echo "refusing: CFG or LABEL is empty (pilot/stkopt.sbatch)"; exit 1; fi
+  if [ "${TRANSFER:-}" = meta ] && [ -z "${PRIOR:-}" ]; then echo "refusing: TRANSFER=meta needs PRIOR"; exit 1; fi
   mkdir -p "$ROOT"
 elif [ "$mode" = infobatch ]; then
   if [ -z "${RUNS:-}" ]; then echo "refusing: RUNS is empty (pilot/infobatch.sbatch)"; exit 1; fi

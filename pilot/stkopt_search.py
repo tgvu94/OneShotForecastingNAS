@@ -10,6 +10,8 @@ tag that has a file.  The configurations of a bracket are drawn at its start fro
 slot), with the observations of the earlier brackets only, so a replay draws the same configurations; the driver checks this.
 --stop-after ends the job cleanly before the 8 h limit, and --hard-limit stops before a training that is expected to pass it; the next job continues.  --seconds-cap ends the search when the summed
 seconds of its evaluations pass the cap (the arm W of plan Section 4).  --prior names the eval folders of other cities (arm W).
+--transfer meta reads one prior folder with the task kernel of meta-learning TPE (control A of plan Section 8): the first N_INIT slots
+of the first bracket are the best configurations of the source (Algorithm 2 of [watanabe2023metatpe]).
 """
 import argparse
 import glob
@@ -20,6 +22,8 @@ import sys
 import time
 
 from pilot import stkopt_space as sp
+
+N_INIT = 5
 
 
 def read_evals(folder):
@@ -73,20 +77,36 @@ def evaluate(root, arm, tag, city, cfg, epochs, seed, dry):
 
 
 def run(a):
-    gen = sp.KDEGenerator()
+    gen = sp.MetaTPEGenerator() if a.transfer == "meta" else sp.KDEGenerator()
     prior = prior_pairs(a.prior, gen)
+    init = []
+    if a.transfer == "meta":
+        if len(a.prior or []) != 1 or not prior:
+            raise SystemExit("--transfer meta needs one --prior folder with records")
+        gen.set_source(prior, sp.rng_for(a.arm, a.seed, "source"))
+        seen = set()
+        for c, _ in sorted(prior, key=lambda p: p[1]):
+            if sp.key(c) not in seen and len(init) < N_INIT:
+                seen.add(sp.key(c)); init.append(c)
     brackets = [int(x) for x in a.brackets.split(",")] if a.brackets else None
     sched = sp.schedule(brackets=brackets)
     observations = []          # (cfg, val_rmse, epochs) of finished evaluations, in schedule order
     spent, t0, n_new, n_todo = 0.0, time.time(), 0, 0
     rate = [0.0, 0]            # seconds and epochs of all evaluations, for the expected time of the next training
-    for s, n_s, rungs in sched:
+    for b, (s, n_s, rungs) in enumerate(sched):
         obs_at_start = list(observations)
-        configs = []
+        configs, sims = [], []
         for j in range(n_s):
+            if b == 0 and j < len(init):
+                configs.append((j, init[j], "warm-start"))
+                continue
             rng = sp.rng_for(a.arm, a.seed, s, j)
             cfg, how = gen.sample(obs_at_start, rng, prior=prior)
             configs.append((j, cfg, how))
+            if how == "meta" and gen.last_similarity is not None:
+                sims.append(gen.last_similarity)
+        if sims:
+            print(json.dumps(dict(bracket=s, similarity_min=round(min(sims), 4), similarity_max=round(max(sims), 4))), flush=True)
         alive = configs
         for i, (n_i, r_i) in enumerate(rungs):
             results = []
@@ -143,6 +163,7 @@ def main():
     ap.add_argument("--hard-limit", type=float, default=28200,
                     help="with --stop-after: do not start a training that is expected to end after this many seconds of job time")
     ap.add_argument("--prior", nargs="*", default=None)
+    ap.add_argument("--transfer", choices=["warm", "meta"], default="warm")
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
     run(a) if a.mode == "run" else best(a)

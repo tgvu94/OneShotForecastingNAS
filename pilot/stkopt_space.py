@@ -127,27 +127,13 @@ class KDEGenerator:
             pairs = pairs + list(prior)
         if len(pairs) < self.n_min + 2:
             return random_config(rng), "random"
-        pairs.sort(key=lambda p: p[1])
-        n_good = max(self.n_min, int(round(self.q * len(pairs))))
-        n_bad = max(self.n_min, len(pairs) - n_good)
-        good = np.array([encode(c) for c, _ in pairs[:n_good]])
-        bad = np.array([encode(c) for c, _ in pairs[-n_bad:]])
+        good, bad = self._split(pairs)
         kde_good, kde_bad = self._fit(good), self._fit(bad)
         best, best_score = None, -np.inf
-        bw = kde_good.bw
         for _ in range(self.n_samples):
-            datum = good[rng.integers(len(good))]
-            vec = []
-            for m, (x, (name, kind, vals)) in enumerate(zip(datum, PARAMS)):
-                b = max(bw[m] * self.bw_factor, self.min_bw)
-                if kind in ("int", "ord"):
-                    vec.append(float(np.clip(rng.normal(x, b), 0, 1)))
-                else:
-                    vec.append(x if rng.random() < (1 - b) else float(rng.integers(len(vals))))
-            cand = decode(vec)
-            if not valid(cand):
+            cand = self._draw(good, kde_good.bw, rng)
+            if cand is None:
                 continue
-            cand = canonical(cand)
             v = encode(cand)[None]
             score = max(kde_good.pdf(v), 1e-32) / max(kde_bad.pdf(v), 1e-32)
             if score > best_score:
@@ -155,6 +141,131 @@ class KDEGenerator:
         if best is None:
             return random_config(rng), "random"
         return best, "kde"
+
+    def _split(self, pairs):
+        pairs = sorted(pairs, key=lambda p: p[1])
+        n_good = max(self.n_min, int(round(self.q * len(pairs))))
+        n_bad = max(self.n_min, len(pairs) - n_good)
+        return np.array([encode(c) for c, _ in pairs[:n_good]]), np.array([encode(c) for c, _ in pairs[-n_bad:]])
+
+    def _draw(self, good, bw, rng):
+        """One sample of the widened good KDE l'(x); None if the configuration is not valid.  The order of the draws from rng is
+        part of the replay check of pilot.stkopt_search."""
+        datum = good[rng.integers(len(good))]
+        vec = []
+        for m, (x, (name, kind, vals)) in enumerate(zip(datum, PARAMS)):
+            b = max(bw[m] * self.bw_factor, self.min_bw)
+            if kind in ("int", "ord"):
+                vec.append(float(np.clip(rng.normal(x, b), 0, 1)))
+            else:
+                vec.append(x if rng.random() < (1 - b) else float(rng.integers(len(vals))))
+        cand = decode(vec)
+        return canonical(cand) if valid(cand) else None
+
+
+class MetaTPEGenerator(KDEGenerator):
+    """Control A of plan Section 8: the task kernel of meta-learning TPE [watanabe2023metatpe] (Eqs. 6 to 11, Algorithm 1) inside the
+    BOHB sampler above, with the similarity of its release (hpo-task-similarity 0.1.1).  One source task, set once by set_source;
+    before the city has a model of its own, the draws read the source alone, as arm W does."""
+
+    def __init__(self, eta=2.5, n_mc=1000, sim_min_bw=0.1, n_importance=256, **kw):
+        super().__init__(**kw)
+        self.eta, self.n_mc, self.sim_min_bw, self.n_importance = eta, n_mc, sim_min_bw, n_importance
+        self.source = None
+        self.last_similarity = None
+
+    def set_source(self, pairs, rng):
+        good, bad = self._split(pairs)
+        kg = self._fit(good)
+        self.source = dict(good=good, bad=bad, kde_good=kg, kde_bad=self._fit(bad), importance=self._importance(good, kg.bw, rng))
+
+    @staticmethod
+    def _domain(d):
+        name, kind, vals = PARAMS[d]
+        return 1.0 if kind in ("int", "ord") else float(len(vals))
+
+    def _kernel(self, d, x, xi, bw):
+        """Values of the kernel of dimension d at points x for centres xi: a Gaussian cut to [0, 1] for int and ord, the
+        Aitchison-Aitken kernel over all values for cat (a mass, so its domain size is the count of values)."""
+        from scipy.special import ndtr
+        name, kind, vals = PARAMS[d]
+        x, xi = np.asarray(x)[:, None], np.asarray(xi)[None, :]
+        if kind in ("int", "ord"):
+            b = max(float(bw[d]), self.sim_min_bw)
+            mass = ndtr((1 - xi) / b) - ndtr(-xi / b)
+            return np.exp(-0.5 * ((x - xi) / b) ** 2) / (b * math.sqrt(2 * math.pi) * mass)
+        c = len(vals)
+        lam = float(np.clip(bw[d], 0.0, (c - 1) / c))
+        return np.where(np.isclose(x, xi), 1 - lam, lam / (c - 1))
+
+    def _uniform(self, d, n, rng):
+        name, kind, vals = PARAMS[d]
+        return rng.random(n) if kind in ("int", "ord") else rng.integers(len(vals), size=n).astype(float)
+
+    def _importance(self, good, bw, rng):
+        """PED-ANOVA importance of each dimension (Eq. 11): the squared distance of the marginal good PDF from the uniform PDF."""
+        imp = np.zeros(D)
+        for d in range(D):
+            L = self._domain(d)
+            pdf = self._kernel(d, self._uniform(d, self.n_importance, rng), good[:, d], bw).mean(1)
+            imp[d] = np.mean((pdf - 1 / L) ** 2) * L ** 2
+        return imp
+
+    def similarity(self, good, bw, rng):
+        """(1 - d_TV) / (1 + d_TV) between the good KDEs of the city and of the source (Eqs. 7 and 8), on the
+        floor(log_eta |good|) dimensions of the highest mean importance (Algorithm 1); 1 when that count is 0."""
+        n_dims = min(int(np.log(len(good)) / np.log(self.eta)), D)
+        if n_dims == 0:
+            return 1.0
+        imp = 0.5 * self._importance(good, bw, rng) + 0.5 * self.source["importance"]
+        dims = np.argsort(-imp, kind="stable")[:n_dims]
+        U = [self._uniform(d, self.n_mc, rng) for d in dims]
+        sg, sbw = self.source["good"], self.source["kde_good"].bw
+        p = np.ones((self.n_mc, len(good))); q = np.ones((self.n_mc, len(sg)))
+        volume = 1.0
+        for d, u in zip(dims, U):
+            p *= self._kernel(d, u, good[:, d], bw)
+            q *= self._kernel(d, u, sg[:, d], sbw)
+            volume *= self._domain(d)
+        tv = 0.5 * np.mean(np.abs(p.mean(1) - q.mean(1))) * volume
+        return float(np.clip((1 - tv) / (1 + tv), 0.0, 1.0))
+
+    def sample(self, observations, rng, prior=None):
+        if self.source is None:
+            raise ValueError("MetaTPEGenerator needs set_source before sample")
+        if rng.random() < self.rho:
+            return random_config(rng), "random"
+        s = self.source
+        tasks = [(s["good"], s["bad"], s["kde_good"], s["kde_bad"])]
+        weights = [1.0]
+        budget, obs = self.model_budget(observations)
+        self.last_similarity = None
+        if obs is not None:
+            losses = np.array([l for _, l in obs])
+            ranks = losses.argsort().argsort() / max(len(losses) - 1, 1)
+            good, bad = self._split([(c, r) for (c, _), r in zip(obs, ranks)])
+            kg, kb = self._fit(good), self._fit(bad)
+            sim = self.similarity(good, kg.bw, rng)
+            self.last_similarity = sim
+            tasks = [(good, bad, kg, kb)] + tasks
+            weights = [1 - sim / 2, sim / 2]          # Eq. 9 with T = 2 tasks
+        cands = []
+        for good, _, kg, _ in tasks:
+            for _ in range(self.n_samples):
+                cand = self._draw(good, kg.bw, rng)
+                if cand is not None:
+                    cands.append(cand)
+        if not cands:
+            return random_config(rng), "random"
+        best, best_score = None, -np.inf
+        for cand in cands:
+            v = encode(cand)[None]
+            num = sum(w * len(g) * kg.pdf(v) for w, (g, _, kg, _) in zip(weights, tasks))
+            den = sum(w * len(b) * kb.pdf(v) for w, (_, b, _, kb) in zip(weights, tasks))
+            score = max(float(num), 1e-32) / max(float(den), 1e-32)
+            if score > best_score:
+                best, best_score = cand, score
+        return best, "meta"
 
 
 def schedule(B=100, b=30, eta=3, brackets=None):
