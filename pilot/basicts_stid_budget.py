@@ -7,6 +7,7 @@
 # writes the forecasts.
 #   BUDGET_FOLD  -1 (default: no held-out block) or the block of BUDGET_FOLDS (default 5) blocks of the first four fifths that
 #   the training does not read (Section 11.9 of the plan); a training window that touches the block leaves.
+#   BUDGET_INPUT  input steps (default: the stock 12); the checkpoint folder of another length starts with in<length>_.
 import os
 import sys
 
@@ -32,7 +33,9 @@ FOLD, FOLDS = int(os.environ.get('BUDGET_FOLD', '-1')), int(os.environ.get('BUDG
 regular_settings = get_regular_settings(DATA_NAME)
 desc = load_dataset_desc(DATA_NAME)
 NUM_STEPS, NUM_NODES = desc['shape'][0], desc['shape'][1]
-INPUT_LEN, OUTPUT_LEN = regular_settings['INPUT_LEN'], regular_settings['OUTPUT_LEN']
+INPUT_LEN, OUTPUT_LEN = int(os.environ.get('BUDGET_INPUT', regular_settings['INPUT_LEN'])), regular_settings['OUTPUT_LEN']
+TAG = '' if INPUT_LEN == regular_settings['INPUT_LEN'] else f'in{INPUT_LEN}_'
+WORKERS = 4 if TAG else 0
 TRAIN_VAL_TEST_RATIO = regular_settings['TRAIN_VAL_TEST_RATIO']
 NULL_VAL = regular_settings['NULL_VAL']
 NUM_EPOCHS = 100
@@ -97,7 +100,7 @@ CFG.METRICS.NULL_VAL = NULL_VAL
 
 CFG.TRAIN = EasyDict()
 CFG.TRAIN.NUM_EPOCHS = NUM_EPOCHS
-CFG.TRAIN.CKPT_SAVE_DIR = os.path.join('checkpoints', 'STID_budget', DATA_NAME, (f'days{DAYS}_s{SEED}' if FOLD < 0 else f'days{DAYS}_fold{FOLD}of{FOLDS}_s{SEED}'))
+CFG.TRAIN.CKPT_SAVE_DIR = os.path.join('checkpoints', 'STID_budget', DATA_NAME, TAG + (f'days{DAYS}_s{SEED}' if FOLD < 0 else f'days{DAYS}_fold{FOLD}of{FOLDS}_s{SEED}'))
 CFG.TRAIN.LOSS = masked_mae
 CFG.TRAIN.OPTIM = EasyDict()
 CFG.TRAIN.OPTIM.TYPE = "Adam"
@@ -109,16 +112,19 @@ CFG.TRAIN.CLIP_GRAD_PARAM = {'max_norm': 5.0}
 CFG.TRAIN.DATA = EasyDict()
 CFG.TRAIN.DATA.BATCH_SIZE = 64
 CFG.TRAIN.DATA.SHUFFLE = True
+CFG.TRAIN.DATA.NUM_WORKERS = WORKERS
 
 CFG.VAL = EasyDict()
 CFG.VAL.INTERVAL = 1
 CFG.VAL.DATA = EasyDict()
 CFG.VAL.DATA.BATCH_SIZE = 64
+CFG.VAL.DATA.NUM_WORKERS = WORKERS
 
 CFG.TEST = EasyDict()
 CFG.TEST.INTERVAL = NUM_EPOCHS                                   # the runner needs a test loader; no output of this plan reads its log line
 CFG.TEST.DATA = EasyDict()
 CFG.TEST.DATA.BATCH_SIZE = 64
+CFG.TEST.DATA.NUM_WORKERS = WORKERS
 
 CFG.EVAL = EasyDict()
 CFG.EVAL.HORIZONS = [3, 6, 12]
