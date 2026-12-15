@@ -38,6 +38,8 @@ CITY = {
     "pemsbay": {"speed_channel": 0, "unit": "mph", "step_min": 5},
     "pems04":  {"speed_channel": 2, "unit": "mph", "step_min": 5},
     "pems08":  {"speed_channel": 2, "unit": "mph", "step_min": 5},
+    "pems03":  {"speed_channel": None, "unit": None, "step_min": 5},
+    "pems07":  {"speed_channel": None, "unit": None, "step_min": 5},
     "chengdu": {"speed_channel": 0, "unit": "km/h", "step_min": 10},
     "expytky": {"speed_channel": 0, "unit": "km/h", "step_min": 10},
 }

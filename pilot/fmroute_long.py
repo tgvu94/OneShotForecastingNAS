@@ -37,7 +37,10 @@ CITY = {
                "chronos": "results/fmresid/metrla_h12/chronos/forecast_test.npy", "T12": 3.1254, "C": 3.2189},
     "pemsbay": {"name": "PEMS-BAY", "train": 0.7, "val": 0.1, "days": (7, 14, 30, 45), "old": (30, 45),
                 "chronos": "results/fmresid/pemsbay_h12/chronos/forecast_test.npy", "T12": 1.5654, "C": 1.5698},
+    "pems03": {"name": "PEMS03", "train": 0.6, "val": 0.2, "days": (7, 14, 21, 28)},
+    "pems07": {"name": "PEMS07", "train": 0.6, "val": 0.2, "days": (7, 14, 21, 28)},
 }
+SCORED = ("pems04", "pems08", "metrla", "pemsbay")
 
 
 def root(ds: str) -> Path:
@@ -416,14 +419,14 @@ def main(argv=None) -> int:
     p.add_argument("--lengths", nargs="+", type=int, default=list(LENGTHS)); p.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     p.add_argument("--partial", action="store_true", help="an absent run is not an error")
     p = sub.add_parser("table")
-    p.add_argument("--datasets", nargs="+", default=list(CITY), choices=sorted(CITY)); p.add_argument("--out", required=True)
+    p.add_argument("--datasets", nargs="+", default=list(SCORED), choices=SCORED); p.add_argument("--out", required=True)
     for name in ("length", "folds", "select"):
         p = sub.add_parser(name)
         p.add_argument("--dataset", required=True, choices=sorted(CITY)); p.add_argument("--days", nargs="+", type=int, required=True)
         if name == "folds":
             p.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
     p = sub.add_parser("lines")
-    p.add_argument("--datasets", nargs="+", default=list(CITY), choices=sorted(CITY)); p.add_argument("--out", required=True)
+    p.add_argument("--datasets", nargs="+", default=list(SCORED), choices=SCORED); p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     basicts = Path(args.basicts or Path(os.environ["NAS_ROOT"]) / "BasicTS").resolve()
     return {"forecast": cmd_forecast, "table": cmd_table, "length": cmd_length, "folds": cmd_folds, "select": cmd_select, "lines": cmd_lines}[args.cmd](args, basicts)
