@@ -1,7 +1,12 @@
-"""fmroute with STID of 288 input steps: the forecasts of the stored runs, and the table against the better input length.
+"""fmroute with STID of 288 input steps: the forecasts of the stored runs, the table against the better input length, and the
+neural selector that reads STID with the input length of each budget.
 
     cd <repo> && python -m pilot.fmroute_long forecast --dataset pems08          (the BasicTS venv)
     python -m pilot.fmroute_long table --datasets pems04 pems08 metrla pemsbay --out results/fmroute/compare/LONG_INPUT.md
+    python -m pilot.fmroute_long length --dataset pems08 --days 28               (the input length that the table chose)
+    python -m pilot.fmroute_long folds --dataset pems08 --days 28                (the BasicTS venv; held-out forecasts of the fold models)
+    python -m pilot.fmroute_long select --dataset pems08 --days 28               (a GPU; trains the selector and scores it)
+    python -m pilot.fmroute_long lines --out results/fmroute/compare/LONG_INPUT_SELECTOR.md
 
 Plan: Survey/experiments/fmroute-plan.md, Section 12.
 """
@@ -20,6 +25,8 @@ import numpy as np
 H, LONG = 12, 288
 LENGTHS, SEEDS = (12, LONG), (0, 1, 2)
 GRID = np.round(np.arange(0.0, 1.0001, 0.05), 2)
+FOLDS = 5
+TABLE = Path("results/fmroute/compare/LONG_INPUT.json")
 MARGIN = 0.02                                    # line B of the plan
 CITY = {
     "pems04": {"name": "PEMS04", "train": 0.6, "val": 0.2, "days": (7, 14, 21, 28), "old": (21, 28),
@@ -74,12 +81,14 @@ def common_count(n: int) -> int:
 def run_folder(ds: str, length: int, days: int, seed: int, fold: str = "") -> str:
     """The BasicTS checkpoint folder of a run; days = 0 is the full training part."""
     name, flow = CITY[ds]["name"], ds.startswith("pems0")
-    if days == 0:
+    if fold:
+        sub = f"STID_budget/{name}/" + (f"in{length}_" if length != 12 else "") + f"days{days}{fold}_s{seed}"
+    elif days == 0:
         sub = f"STID_embedfit/{name}/full_s{seed}" if length == 12 and flow else f"STID_inputlen/{name}/in{length}_s{seed}"
     elif length == 12:
-        sub = f"STID_budget/{name}/days{days}{fold}_s{seed}" if flow else f"STID_resid/{name}/stock_days{days}_s{seed}"
+        sub = f"STID_budget/{name}/days{days}_s{seed}" if flow else f"STID_resid/{name}/stock_days{days}_s{seed}"
     else:
-        sub = f"STID_budget/{name}/in{length}_days{days}{fold}_s{seed}"
+        sub = f"STID_budget/{name}/in{length}_days{days}_s{seed}"
     return sub
 
 
@@ -277,6 +286,127 @@ def cmd_table(args, basicts: Path) -> int:
     return 0
 
 
+def stage1(ds: str) -> dict:
+    return next(c for c in json.loads(TABLE.read_text())["cities"] if c["dataset"] == ds)
+
+
+def chosen_length(ds: str, days: int) -> int:
+    return int(stage1(ds)["budgets"][str(days)]["L"])
+
+
+def cmd_length(args, basicts: Path) -> int:
+    print(chosen_length(args.dataset, args.days[0]))
+    return 0
+
+
+def cmd_folds(args, basicts: Path) -> int:
+    import torch
+    ds, data = args.dataset, record(args.dataset, basicts)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    for days in args.days:
+        length, fit = chosen_length(ds, days), budget_rows(days)[1]
+        x = np.asarray(data[:fit, :, 0])
+        mean, std = float(x.mean()), float(x.std())
+        edges = np.linspace(0, fit, FOLDS + 1).astype(int)
+        for seed in args.seeds:
+            f = root(ds) / "stid" / f"oof_in{length}_days{days}_seed{seed}"
+            if f.with_suffix(".json").exists():
+                continue
+            rows, preds, blocks = [], [], []
+            for k in range(FOLDS):
+                model, info = load_run(ds, length, days, seed, basicts, data.shape[1], device, fold=f"_fold{k}of{FOLDS}target")
+                if model is None:
+                    print(f"absent: {ds} in{length} days {days} fold {k} seed {seed}")
+                    return 1
+                t = np.arange(max(int(edges[k]), length), int(edges[k + 1]) - H + 1)
+                p = forecast(model, data, t, length, mean, std, device)
+                rows.append(t); preds.append(p)
+                blocks.append({"block": k, "windows": len(t), "mae": mae(p, targets_of(data, t)), **info})
+            np.save(f"{f}_rows.npy", np.concatenate(rows)); np.save(f"{f}.npy", np.concatenate(preds))
+            f.with_suffix(".json").write_text(json.dumps({"dataset": ds, "input_len": length, "days": days, "seed": seed, "blocks": blocks}, indent=2))
+            print(f"{ds} in{length} days {days} seed {seed} held-out MAE per block", [round(b["mae"], 4) for b in blocks])
+    return 0
+
+
+def cmd_select(args, basicts: Path) -> int:
+    import torch
+    from pilot.fmroute_flow import fit_selector, scale, window_part
+    from pilot.fmroute_neural import EPOCHS, FORMS, SHIFTS, build, inputs, logits_of, mae_logits
+    ds, data = args.dataset, record(args.dataset, basicts)
+    n, sd = data.shape[0], root(ds) / "stid"
+    common = common_count(n)
+    pos, soft = chronos_budget(ds, n)
+    C = np.load(CITY[ds]["chronos"], mmap_mode="r")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    for days in args.days:
+        length = chosen_length(ds, days)
+        mean, std = scale(days, data)
+        rows = stop_targets(days)
+        has = pos[rows] >= 0
+        logs = {}
+        for seed in SEEDS:
+            f = sd / f"oof_in{length}_days{days}_seed{seed}"
+            r = np.load(f"{f}_rows.npy")
+            keep = pos[r] >= 0
+            tr = window_part(data, r[keep], np.load(f"{f}.npy", mmap_mode="r")[keep], soft[pos[r[keep]]])
+            va = window_part(data, rows[has], np.load(sd / f"stop_in{length}_days{days}_seed{seed}.npy")[has], soft[pos[rows[has]]])
+            for form in FORMS:
+                out = root(ds) / f"neural_days{days}" / f"{form}_s{seed}"
+                if not (out / "log.json").exists():
+                    fit_selector(ds, days, form, seed, tr, va, mean, std, out)
+                logs[form, seed] = json.loads((out / "log.json").read_text())
+        forms = {}
+        for form in FORMS:
+            grid = {(e, s): float(np.mean([logs[form, k]["epochs"][e - 1]["choice"][str(s)] for k in SEEDS])) for e in range(1, EPOCHS + 1) for s in SHIFTS}
+            e, s = min(grid, key=grid.get)
+            forms[form] = {"epoch": e, "shift": s, "choice": grid[e, s], "test": []}
+        for seed in SEEDS:
+            d = window_part(data, part_targets(ds, n, "test")[-common:], np.load(sd / f"test_in{length}_days{days}_seed{seed}.npy"), C[len(C) - common:])
+            X = inputs(d, mean, std)
+            for form, c in forms.items():
+                model = build(data.shape[1], form).to(device)
+                model.load_state_dict(torch.load(root(ds) / f"neural_days{days}" / f"{form}_s{seed}" / f"epoch{c['epoch']:02d}.pt", map_location=device))
+                c["test"].append(mae_logits(logits_of(model, X, device), c["shift"], d))
+        best = min(forms, key=lambda f: forms[f]["choice"])
+        info = {"dataset": ds, "days": days, "input_len": length, "chosen": best, "forms": forms, "fit_windows": logs[best, 0]["fit_windows"],
+                "choice_windows": logs[best, 0]["choice_windows"], "seconds": float(np.mean([v["seconds"] for v in logs.values()]))}
+        (root(ds) / f"selector_days{days}.json").write_text(json.dumps(info, indent=2))
+        print(json.dumps({k: info[k] for k in ("dataset", "days", "input_len", "chosen", "fit_windows", "choice_windows")}), forms[best]["test"])
+    return 0
+
+
+def cmd_lines(args, basicts: Path) -> int:
+    L = ["# fmroute: the neural selector with STID of the input length that the early-stop windows choose", "",
+         "Masked MAE, mean of the 12 steps, on the common test windows, mean ± the standard deviation (ddof = 1) over 3 seeds; selector seed k",
+         "reads fold seed k and STID seed k.  T*, sigma*, L(b) and P*(b) come from LONG_INPUT.json.  The form, the epoch and the shift are",
+         "chosen on the early-stop windows of the budget.", "",
+         "| City | Days | L(b) | T* | P*(b) | Selector | Against T* | P*(b) minus selector, in sigma* | Below P*(b) by more than 2 sigma* | Reach | Stored selector, STID of 12 steps | Form, epoch, shift | Fit, choice windows |",
+         "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+    res, reached = [], {}
+    for ds in args.datasets:
+        c = stage1(ds)
+        t, sig = c["T_star"], c["sigma_star"]
+        for f in sorted(root(ds).glob("selector_days*.json")):
+            r = json.loads(f.read_text())
+            P, old = c["budgets"][str(r["days"])]["P"], c["old selector"].get(str(r["days"]))
+            q = r["forms"][r["chosen"]]
+            m = float(np.mean(q["test"]))
+            below = bool(P - m > 2 * sig)
+            reach = bool(m <= t and below)
+            if reach:
+                reached.setdefault(ds, r["days"])
+            res.append({**r, "T_star": t, "sigma_star": sig, "P": P, "selector": q["test"], "reach": reach})
+            L.append(f"| {ds} | {r['days']} | {r['input_len']} | {t:.4f} | {P:.4f} | {cell(q['test'])} | {100 * (m / t - 1):+.2f} % | {(P - m) / sig:+.1f} | {below} | {reach} | "
+                     f"{cell(old) if old else ''} | {r['chosen']}, {q['epoch']}, {q['shift']:+.2f} | {r['fit_windows']}, {r['choice_windows']} |")
+    verdict = "pass" if len(reached) >= 3 else "between the lines" if len(reached) == 2 else "stop"
+    L += ["", f"Smallest budget with a reach, per city: {reached}.", "", f"**Line of stage 2: {verdict} ({len(reached)} of {len(args.datasets)} cities).**", ""]
+    out = Path(args.out)
+    out.write_text("\n".join(L))
+    out.with_suffix(".json").write_text(json.dumps({"line": verdict, "reached": reached, "rows": res}, indent=1))
+    print("\n".join(L))
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--basicts", default=None, help="default: $NAS_ROOT/BasicTS")
@@ -287,9 +417,16 @@ def main(argv=None) -> int:
     p.add_argument("--partial", action="store_true", help="an absent run is not an error")
     p = sub.add_parser("table")
     p.add_argument("--datasets", nargs="+", default=list(CITY), choices=sorted(CITY)); p.add_argument("--out", required=True)
+    for name in ("length", "folds", "select"):
+        p = sub.add_parser(name)
+        p.add_argument("--dataset", required=True, choices=sorted(CITY)); p.add_argument("--days", nargs="+", type=int, required=True)
+        if name == "folds":
+            p.add_argument("--seeds", nargs="+", type=int, default=list(SEEDS))
+    p = sub.add_parser("lines")
+    p.add_argument("--datasets", nargs="+", default=list(CITY), choices=sorted(CITY)); p.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     basicts = Path(args.basicts or Path(os.environ["NAS_ROOT"]) / "BasicTS").resolve()
-    return {"forecast": cmd_forecast, "table": cmd_table}[args.cmd](args, basicts)
+    return {"forecast": cmd_forecast, "table": cmd_table, "length": cmd_length, "folds": cmd_folds, "select": cmd_select, "lines": cmd_lines}[args.cmd](args, basicts)
 
 
 if __name__ == "__main__":

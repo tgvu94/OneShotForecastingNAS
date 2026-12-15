@@ -219,19 +219,21 @@ def ndir(ds: str, days: int) -> Path:
 
 
 def cmd_train(args, basicts: Path) -> int:
-    import torch
-    from pilot.fmroute_neural import BATCH, EPOCHS, SHIFTS, build, inputs, logits_of, mae_logits
     ds, b, form, seed = args.dataset, args.days[0], args.form, args.seed
     out = ndir(ds, b) / f"{form}_s{seed}"
     if (out / "log.json").exists():
         print(f"skip {ds} days {b} {form} seed {seed}")
         return 0
+    data = record(ds, basicts)
+    return fit_selector(ds, b, form, seed, fit_part(ds, b, data), stop_part(ds, b, seed, data), *scale(b, data), out)
+
+
+def fit_selector(ds: str, b: int, form: str, seed: int, tr: dict, va: dict, mean: float, std: float, out: Path) -> int:
+    import torch
+    from pilot.fmroute_neural import BATCH, EPOCHS, SHIFTS, build, inputs, logits_of, mae_logits
     out.mkdir(parents=True, exist_ok=True)
     torch.manual_seed(seed); np.random.seed(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    data = record(ds, basicts)
-    mean, std = scale(b, data)
-    tr, va = fit_part(ds, b, data), stop_part(ds, b, seed, data)
     assert int(tr["rows"][-1]) + H <= budget_rows(b)[1] and int(va["rows"][-1]) + H <= budget_rows(b)[0], "a window leaves the budget"
     Xv = inputs(va, mean, std)
     t = lambda a: torch.from_numpy(np.ascontiguousarray(a)).to(device)           # noqa: E731

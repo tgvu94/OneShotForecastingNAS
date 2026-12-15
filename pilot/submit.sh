@@ -90,7 +90,7 @@
 #                                                          (pilot/fmroute_budget.sbatch): one job named fb_<DATASET> (JOB_NAME overrides),
 #                                                          3 h (TIME overrides); DAYS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
 #   pilot/submit.sh fmflow ROOT DATASET                 -> fmroute at a flow city (pems04 | pems08): STID on budgets, its folds, Chronos-2 on the budget windows, the selector (pilot/fmroute_flow.sbatch)
-#   pilot/submit.sh fmlong ROOT DATASET                 -> STID with 288 input steps on the full training part and on budgets (pilot/fmroute_long.sbatch): DAYS, SEEDS
+#   pilot/submit.sh fmlong ROOT DATASET                 -> STID with 288 input steps on the full training part and on budgets (pilot/fmroute_long.sbatch): DAYS, SEEDS; STEP=selector: the fold models and the selector
 #   pilot/submit.sh fmbudgetsel [ROOT] DATASET          -> the neural selector of fmroute on budgets of days
 #   CITY=PEMS08 pilot/submit.sh flexstbudget [ROOT]     -> FlexST on budgets of days with the split of the plan (pilot/flexst_budget.sbatch): DAYS, SEEDS
 #   pilot/submit.sh flexst [ROOT]                       -> FlexST with its released code (pilot/flexst.sbatch): MODE, TRAIN, TEST, EPOCHS, KEEP
@@ -225,7 +225,7 @@ case "$mode" in
   fmflow)  name=${JOB_NAME:-fl_$DATASET}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmroute_flow_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_flow.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLD_DAYS, FOLDS, FORMS and SEEDS: ALL carries them
   fmlong)  name=${JOB_NAME:-fi_$DATASET}; extra=(--time=${TIME:-06:00:00} --output="$NAS_ROOT/logs/fmroute_long_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_long.sbatch
-           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS and SEEDS: ALL carries them
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, SEEDS and STEP: ALL carries them
   fmbudgetsel) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget_neural.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLDS, FORMS and SEEDS: ALL carries them
   stdmae)  [ "$ROOT" = results/stzero/pems04_h12 ] && ROOT=results/inputlength
@@ -305,6 +305,7 @@ elif [ "$mode" = flexst ]; then
 elif [ "$mode" = fmlong ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ "$ROOT" != "results/fmroute/${DATASET}_in288_out12" ]; then echo "refusing: the root of fmlong is results/fmroute/${DATASET}_in288_out12"; exit 1; fi
+  if [ "${STEP:-bar}" = selector ] && [ ! -s results/fmroute/compare/LONG_INPUT.json ]; then echo "refusing: results/fmroute/compare/LONG_INPUT.json is missing (python -m pilot.fmroute_long table)"; exit 1; fi
   mkdir -p "$ROOT"
 elif [ "$mode" = fmflow ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: ~/basicts-venv or the chronos venv is missing"; exit 1; fi
