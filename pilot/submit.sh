@@ -90,7 +90,7 @@
 #                                                          (pilot/fmroute_budget.sbatch): one job named fb_<DATASET> (JOB_NAME overrides),
 #                                                          3 h (TIME overrides); DAYS and SEEDS select the runs; ROOT is results/fmroute/<DATASET>_in12_out12
 #   pilot/submit.sh fmflow ROOT DATASET                 -> fmroute at a flow city (pems04 | pems08): STID on budgets, its folds, Chronos-2 on the budget windows, the selector (pilot/fmroute_flow.sbatch)
-#   pilot/submit.sh fmlong ROOT DATASET                 -> STID with 288 input steps on the full training part and on budgets (pilot/fmroute_long.sbatch): DAYS, SEEDS; STEP=selector: the fold models and the selector
+#   pilot/submit.sh fmlong ROOT DATASET                 -> STID with 288 input steps on the full training part and on budgets (pilot/fmroute_long.sbatch): DAYS, SEEDS
 #   pilot/submit.sh fmbudgetsel [ROOT] DATASET          -> the neural selector of fmroute on budgets of days
 #   CITY=PEMS08 pilot/submit.sh flexstbudget [ROOT]     -> FlexST on budgets of days with the split of the plan (pilot/flexst_budget.sbatch): DAYS, SEEDS
 #   pilot/submit.sh flexst [ROOT]                       -> FlexST with its released code (pilot/flexst.sbatch): MODE, TRAIN, TEST, EPOCHS, KEEP
@@ -126,6 +126,9 @@
 #                                                          Survey/experiments/fmresid-plan.md): one 8 h job named fr_<DATASET> (JOB_NAME, TIME
 #                                                          override); ARMS, DAYS, SEEDS and STEPS are space lists; needs the chronos venv, the
 #                                                          weights and the BasicTS venv
+#   pilot/submit.sh fmcontext                            -> Chronos-2 with a borrowed context at the sensors that were added to a network (pilot/fmcontext.sbatch,
+#                                                          Survey/experiments/fmcontext-plan.md): one job named fmctx (JOB_NAME overrides), 8 h (TIME overrides);
+#                                                          PERIODS, PORTIONS, CELLS, STRIDE, CHECK select the work; needs the chronos venv and the weights; ROOT and DATASET are unused
 # Cluster: the resource flags come from $CC_CLUSTER.  Default (Nibi, Fir, Rorqual): one 3g.40gb slice of an H100, 8 CPUs, 32 GB,
 #   account def-rwpazzi_gpu.  trillium: one whole H100 (no slices there; 24 cores and the memory share come with the card),
 #   account def-rwpazzi; Trillium refuses --cpus-per-task, --mem and the slice string.  Submit there from the GPU login node, with
@@ -171,6 +174,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SG_SET, SG_MODULE, SG_EXTRA: ALL carries them
   linear)  name=sg_linear; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/spatialgate_linear_%j.log"); script=pilot/spatialgate_linear.sbatch
            common=(--cpus-per-task=8 --mem=${MEM:-64G} --account=def-rwpazzi_cpu "--export=ALL") ;;   # no GPU; SG_DATASETS is a comma list: ALL carries it
+  fmcontext) name=${JOB_NAME:-fmctx}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmcontext_${JOB_NAME:-fmctx}_%j.log"); script=pilot/fmcontext.sbatch ;;   # PERIODS, PORTIONS and CELLS are space lists: ALL carries them
   fmprior) name=${JOB_NAME:-fp_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmprior_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmprior.sbatch ;;   # RUNS and SPLITS are space lists: ALL carries them
   fmresid) name=${JOB_NAME:-fr_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/fmresid_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmresid.sbatch ;;   # ARMS, DAYS, SEEDS and STEPS are space lists: ALL carries them
   seriesgroup) name=${JOB_NAME:-grp_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/seriesgroup_${DATASET}_%j.log"); script=pilot/seriesgroup.sbatch ;;   # ARMS is a space list: ALL carries it
@@ -225,7 +229,7 @@ case "$mode" in
   fmflow)  name=${JOB_NAME:-fl_$DATASET}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmroute_flow_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_flow.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLD_DAYS, FOLDS, FORMS and SEEDS: ALL carries them
   fmlong)  name=${JOB_NAME:-fi_$DATASET}; extra=(--time=${TIME:-06:00:00} --output="$NAS_ROOT/logs/fmroute_long_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_long.sbatch
-           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, SEEDS and STEP: ALL carries them
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS and SEEDS: ALL carries them
   fmbudgetsel) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget_neural.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLDS, FORMS and SEEDS: ALL carries them
   stdmae)  [ "$ROOT" = results/stzero/pems04_h12 ] && ROOT=results/inputlength
@@ -244,7 +248,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,CITY=$DATASET" ;;   # STEP, ARM, SEED, BRACKETS, SECONDS_CAP, PRIOR, RUNS, SEEDS, STOP_AFTER: ALL carries them
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -267,6 +271,10 @@ elif [ "$mode" = fmresid ]; then
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -d "$NAS_ROOT/BasicTS/baselines/STID" ]; then echo "refusing: the BasicTS venv or tree is missing"; exit 1; fi
   mkdir -p "$ROOT"
+elif [ "$mode" = fmcontext ]; then
+  if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
+  if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
+  if [ -z "${CELLS:-}" ]; then echo "refusing: CELLS is empty"; exit 1; fi
 elif [ "$mode" = seriesgroup ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
@@ -305,7 +313,6 @@ elif [ "$mode" = flexst ]; then
 elif [ "$mode" = fmlong ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
   if [ "$ROOT" != "results/fmroute/${DATASET}_in288_out12" ]; then echo "refusing: the root of fmlong is results/fmroute/${DATASET}_in288_out12"; exit 1; fi
-  if [ "${STEP:-bar}" = selector ] && [ ! -s results/fmroute/compare/LONG_INPUT.json ]; then echo "refusing: results/fmroute/compare/LONG_INPUT.json is missing (python -m pilot.fmroute_long table)"; exit 1; fi
   mkdir -p "$ROOT"
 elif [ "$mode" = fmflow ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: ~/basicts-venv or the chronos venv is missing"; exit 1; fi

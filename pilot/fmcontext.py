@@ -1,0 +1,271 @@
+"""Chronos-2 at the sensors that were added to a network, with the missing part of the context borrowed from established
+sensors (Survey/experiments/fmcontext-plan.md).  Zero-shot: nothing is trained.  Runs in the chronos venv.
+
+  python -m pilot.fmcontext run --period pems06:2020 --portion val --cells h64_near h64_short week
+  python -m pilot.fmcontext check --period pems06:2020 [--stored out.npz]
+
+A cell is h<h>_<arm>, with h the history in windows (the arm reads the last h + 35 rows of the new sensor, or 12 rows at
+h = 0), or `week` (the real record, new sensors), or `weekold` (the real record, established sensors).  Arms:
+  short                    own rows only
+  rand, near, local, fit   the rows before the own rows are borrowed: 5 random donors, the 5 best scaled donors, the same
+                           among the 50 nearest by position, a combination of the 100 best scaled donors
+  near_group, local_group  the same, and the 5 donors are further variates of the item
+  group                    own rows, with the donors of `near` as further variates
+  retr                     RAEF (arXiv 2608.14054): the nearest 16 of 10,000 training windows, written before the own rows
+Writes results/fmcontext/<district>_<year>/<portion>_s<stride>/<cell>.npy [windows, sensors, 12] and <cell>.json.  A finished
+cell is skipped.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import time
+
+import numpy as np
+import torch
+
+REPO = Path(__file__).resolve().parents[1]
+os.environ.setdefault('EVOST_UPSTREAM', str(REPO.parent / 'EvoST'))
+CONTEXT, STEPS, DONORS, LOCAL, CANDIDATES = 2016, 12, 5, 50, 100
+DATABASE, NEAREST, THRESHOLD = 10000, 16, 1.0
+BUNDLES = 'stae_s59to63'
+
+
+class Period:
+    def __init__(self, name, device):
+        self.district, year = name.split(':')
+        self.year, self.device = int(year), device
+        folder = REPO / 'results' / 'evost' / self.district / 'data' / 'bundles'
+        z = np.load(folder / BUNDLES / ('%s_%d.npz' % (self.district.upper(), self.year)))
+        parts = [np.asarray(z['raw_' + p], np.float64) for p in ('train', 'val', 'test')]
+        self.start = dict(val=len(parts[0]), test=len(parts[0]) + len(parts[1]))
+        self.windows = dict(val=len(parts[1]) - 2 * STEPS, test=len(parts[2]) - 2 * STEPS)
+        raw = np.concatenate(parts)
+        raw[~np.isfinite(raw) | (raw == 0)] = np.nan
+        self.series = torch.as_tensor(raw, device=device)
+        known = np.asarray(z['known/y%d' % (self.year - 5)], bool)
+        self.K, self.U = np.flatnonzero(known), np.flatnonzero(~known)
+        s = np.load(folder / 'static' / ('%s_%d.npz' % (self.district.upper(), self.year)))
+        assert s['found'].all() and np.isfinite(s['lat']).all() and np.isfinite(s['lon']).all()
+        xy = np.stack([s['lon'] * np.cos(np.deg2rad(s['lat'].mean())), s['lat']], 1)
+        far = ((xy[self.U][:, None] - xy[self.K][None]) ** 2).sum(2)
+        self.by_distance = torch.as_tensor(np.argsort(far, 1, kind='stable')[:, :LOCAL], device=device)
+        self._database = None
+
+    def end(self, portion, i):
+        return self.start[portion] + i + STEPS
+
+    def database(self, length):
+        if self._database is None:
+            rng = np.random.default_rng(0)
+            rows = self.series[:self.start['val'], self.K]
+            first = torch.as_tensor(rng.integers(0, len(rows) - length, 4 * DATABASE), device=self.device)
+            sensor = torch.as_tensor(rng.integers(0, len(self.K), 4 * DATABASE), device=self.device)
+            w = rows[first[:, None] + torch.arange(length, device=self.device)[None], sensor[:, None]]
+            self._database = w[torch.isfinite(w).all(1)][:DATABASE]
+            assert len(self._database) == DATABASE
+        return self._database
+
+
+def zero(a):
+    return torch.nan_to_num(a, nan=0.)
+
+
+def scaled_error(own, donors, usable):
+    """own [c, u], donors [c, k] -> the least-squares scale and the mean squared error after it, both [u, k]; joint rows only."""
+    mu, mk = torch.isfinite(own).double(), torch.isfinite(donors).double()
+    u, k = zero(own), zero(donors)
+    cross, kk, uu, joint = u.T @ k, mu.T @ (k * k), (u * u).T @ mk, mu.T @ mk
+    scale = cross / kk.clamp_min(1e-9)
+    error = (uu - scale * cross) / joint.clamp_min(1)
+    bad = (joint < .5 * mu.sum(0)[:, None]) | ~usable[None] | (kk <= 0)
+    return scale, error.masked_fill(bad, float('inf'))
+
+
+def combination(own, donors, scale, error):
+    """The weights (at or above zero, sum 1) of the best scaled donors: (positions [u, c], weights [u, c])."""
+    from pilot.newsensor_cold import combine_each
+    value, cand = error.topk(min(CANDIDATES, error.shape[1]), dim=1, largest=False)
+    ok = torch.isfinite(value)
+    m = torch.isfinite(own).double().T
+    d = zero(donors).T[cand] * scale.gather(1, cand)[:, :, None] * m[:, None]
+    t = zero(own).T
+    size = (t ** 2).sum(1).clamp_min(1e-9)
+    gram = torch.bmm(d, d.transpose(1, 2)) / size[:, None, None]
+    weights = combine_each(gram, torch.bmm(d, t[:, :, None])[:, :, 0] / size[:, None], None, ok, steps=300)
+    return cand, weights
+
+
+def contexts(P, portion, i, cell, rng):
+    """The input of Chronos-2 at one window: [sensors, variates, rows]; the first variate is the sensor that is forecast."""
+    e = P.end(portion, i)
+    if cell in ('week', 'weekold'):
+        return P.series[e - CONTEXT:e][:, P.K if cell == 'weekold' else P.U].T[:, None]
+    h, arm = cell[1:].split('_', 1)
+    c = STEPS if h == '0' else int(h) + 35
+    own = P.series[e - c:e][:, P.U]
+    if arm == 'short':
+        return own.T[:, None]
+    blind = torch.isfinite(own).sum(0) < 3
+    if arm == 'retr':
+        return retrieved(P, own, blind)
+    week = P.series[e - CONTEXT:e][:, P.K]
+    usable = torch.isfinite(week).double().mean(0) >= .9
+    scale, error = scaled_error(own, week[-c:], usable)
+    base = arm.removesuffix('_group')
+    if base == 'local':
+        keep = torch.zeros_like(error, dtype=torch.bool).scatter_(1, P.by_distance, True)
+        error = error.masked_fill(~keep, float('inf'))
+    if base == 'rand':
+        pool = np.flatnonzero(usable.cpu().numpy())
+        donors = torch.as_tensor(np.stack([rng.choice(pool, DONORS, replace=False) for _ in P.U]), device=P.device)
+        weights = torch.full(donors.shape, 1. / DONORS, dtype=torch.float64, device=P.device)
+    elif base == 'fit':
+        donors, weights = combination(own, week[-c:], scale, error)
+    else:
+        value, donors = error.topk(DONORS, dim=1, largest=False)
+        weights = torch.isfinite(value).double()
+    factor = scale.gather(1, donors)
+    if blind.any():
+        near = P.by_distance[blind][:, :DONORS]
+        donors[blind, :DONORS], factor[blind] = near, 1.
+        weights[blind] = 0.
+        weights[blind, :DONORS] = 1.
+    record = week.T[donors] * factor[:, :, None]
+    seen = torch.isfinite(record).double() * weights[:, :, None]
+    filled = (zero(record) * weights[:, :, None]).sum(1) / seen.sum(1)
+    item = torch.cat([filled[:, :-c] if arm != 'group' else torch.full_like(filled[:, :-c], float('nan')), own.T], 1)[:, None]
+    return torch.cat([item, record], 1) if arm.endswith('group') else item
+
+
+def retrieved(P, own, blind):
+    c = len(own)
+    base = P.database(c + STEPS)
+    x = own.T
+    m = torch.isfinite(x).double()
+    count = m.sum(1).clamp_min(1)
+    mean = zero(x).sum(1) / count
+    var = ((zero(x) - mean[:, None]) ** 2 * m).sum(1) / count
+    b = base[:, :c]
+    square = (zero(x) ** 2).sum(1)[:, None] - 2 * zero(x) @ b.T + m @ (b ** 2).T
+    score, pick = (square / (var.clamp_min(1e-6) * count)[:, None]).topk(NEAREST, dim=1, largest=False)
+    out = []
+    for s in range(len(x)):
+        found, near = base[pick[s]], score[s] <= THRESHOLD
+        parts = [] if bool(blind[s]) else ([found[~near].mean(0)] if bool((~near).any()) else []) + [found[near].reshape(-1)]
+        row = torch.cat(parts + [x[s]])
+        out.append(torch.cat([row.new_full((CONTEXT - len(row),), float('nan')), row]))
+    return torch.stack(out)[:, None]
+
+
+def pipeline(device):
+    from chronos import Chronos2Pipeline
+    return Chronos2Pipeline.from_pretrained('amazon/chronos-2', device_map=device)
+
+
+def predict(pipe, items, batch):
+    q, _ = pipe.predict_quantiles(items.float().cpu(), prediction_length=STEPS, quantile_levels=[.5], batch_size=batch)
+    return torch.stack([v[0, :, 0] for v in q]).float().cpu()
+
+
+def cell_forecast(P, pipe, portion, index, cell, batch):
+    rng = np.random.default_rng(1000 * P.year + len(cell))
+    done, waiting, series, wait = [], [], 0, 0.
+    for n, i in enumerate(index):
+        waiting.append(contexts(P, portion, int(i), cell, rng))
+        series += waiting[-1].shape[0] * waiting[-1].shape[1]
+        if series >= batch or n == len(index) - 1:
+            began = time.time()
+            done.append(predict(pipe, torch.cat(waiting), batch))
+            wait += time.time() - began
+            waiting, series = [], 0
+    out = torch.cat(done).reshape(len(index), -1, STEPS).numpy()
+    bad = ~np.isfinite(out)
+    for n, i in enumerate(index if bad.any() else []):
+        e = P.end(portion, int(i))
+        last = zero(P.series[e - STEPS:e][:, P.K if cell == 'weekold' else P.U]).amax(0).float().cpu().numpy()
+        out[n] = np.where(bad[n], last[:, None], out[n])
+    return out, int(bad.any(2).sum()), wait
+
+
+def run(opt, device):
+    P = Period(opt.period, device)
+    folder = Path(opt.root) / ('%s_%d' % (P.district, P.year)) / ('%s_s%d' % (opt.portion, opt.stride))
+    folder.mkdir(parents=True, exist_ok=True)
+    index = np.arange(0, P.windows[opt.portion], opt.stride)[:opt.limit or None]
+    pipe = None
+    for cell in opt.cells:
+        target = folder / (cell + '.npy')
+        if target.is_file():
+            print('skip', folder.name, cell, flush=True)
+            continue
+        pipe = pipe or pipeline(opt.device)
+        if device.type == 'cuda':
+            torch.cuda.reset_peak_memory_stats()
+        began = time.time()
+        out, bad, wait = cell_forecast(P, pipe, opt.portion, index, cell, opt.batch)
+        seconds = time.time() - began
+        info = dict(period=opt.period, portion=opt.portion, cell=cell, stride=opt.stride, windows=len(index), sensors=out.shape[1], not_finite=bad,
+                    seconds=seconds, model_seconds=wait, ms_per_sensor_window=1000 * seconds / (out.shape[0] * out.shape[1]), batch=opt.batch,
+                    gpu=torch.cuda.get_device_name(0) if device.type == 'cuda' else opt.device,
+                    peak_gib=torch.cuda.max_memory_allocated() / 2 ** 30 if device.type == 'cuda' else None, job=os.environ.get('SLURM_JOB_ID'))
+        np.save(folder / (cell + '.part.npy'), out)
+        (folder / (cell + '.json')).write_text(json.dumps(info, indent=1) + '\n')
+        (folder / (cell + '.part.npy')).rename(target)
+        print(json.dumps(info), flush=True)
+
+
+def check(opt, device):
+    P = Period(opt.period, device)
+    cells = ['h%d_%s' % (h, a) for h in (0, 64, 256) for a in ('short', 'rand', 'near', 'local', 'fit', 'near_group', 'local_group')] + ['h64_group', 'h64_retr', 'week', 'weekold']
+    clean = P.series.clone()
+    for portion in ('val', 'test'):
+        for i in (0, 700, P.windows[portion] - 1):
+            e = P.end(portion, i)
+            for cell in cells:
+                a = contexts(P, portion, i, cell, np.random.default_rng(0))
+                P.series = clean.clone()
+                P.series[e:] = 1e6
+                b = contexts(P, portion, i, cell, np.random.default_rng(0))
+                own = STEPS if cell.startswith('h0_') else int(cell[1:].split('_')[0]) + 35 if cell.startswith('h') else None
+                if own:
+                    P.series[:e - own, P.U] = -1e6
+                    d = contexts(P, portion, i, cell, np.random.default_rng(0))
+                    assert torch.equal(zero(a), zero(d)), ('the arm reads a row of the new sensor before its arrival', cell, i)
+                P.series = clean
+                assert torch.equal(zero(a), zero(b)) and torch.equal(torch.isnan(a), torch.isnan(b)), ('the arm reads a later row', cell, i)
+                assert torch.isfinite(a[:, 0]).any(1).float().mean() > .9, (cell, i)
+    print('K4 pass: no arm reads a row after the forecast time, or a row of a new sensor before its arrival (%d cells, 6 windows)' % len(cells), flush=True)
+    if opt.stored:
+        z = np.load(opt.stored)
+        index = z['idx']
+        pipe = pipeline(opt.device)
+        mine, _, seconds = cell_forecast(P, pipe, 'val', index, 'week', opt.batch)
+        theirs = z['week'][:, P.U]
+        rows = np.stack([P.series[P.end('val', int(i)):P.end('val', int(i)) + STEPS][:, P.U].T.cpu().numpy() for i in index])
+        ok = np.isfinite(rows)
+        mae = [float(np.abs(v - rows)[ok].mean()) for v in (mine, theirs)]
+        print('K3 %s: MAE %.4f here, %.4f stored, relative difference %.5f' % ('pass' if abs(mae[0] / mae[1] - 1) < .005 else 'FAIL', *mae, mae[0] / mae[1] - 1), flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    sub = ap.add_subparsers(dest='mode', required=True)
+    for name in ('run', 'check'):
+        p = sub.add_parser(name)
+        p.add_argument('--period', required=True)
+        p.add_argument('--device', default='cuda')
+        p.add_argument('--batch', type=int, default=1024, help='series per forward pass, donors of a group included')
+    sub.choices['run'].add_argument('--portion', choices=('val', 'test'), required=True)
+    sub.choices['run'].add_argument('--cells', nargs='+', required=True)
+    sub.choices['run'].add_argument('--stride', type=int, default=8)
+    sub.choices['run'].add_argument('--limit', type=int, default=0, help='a bounded check only: the first windows')
+    sub.choices['run'].add_argument('--root', default=str(REPO / 'results' / 'fmcontext'))
+    sub.choices['check'].add_argument('--stored', help='forecasts of the same model from another machine')
+    opt = ap.parse_args()
+    with torch.no_grad():
+        dict(run=run, check=check)[opt.mode](opt, torch.device(opt.device))
+
+
+if __name__ == '__main__':
+    main()

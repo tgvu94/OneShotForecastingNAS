@@ -1,0 +1,268 @@
+"""Reads the borrowed context at new sensors (Survey/experiments/fmcontext-plan.md, Sections 3.4 and 4).  No GPU.
+
+  python -m pilot.fmcontext_read table  --portion val            every cell, and the choice of the method M
+  python -m pilot.fmcontext_read table  --portion test --single fit --zero local     the lines A, B and C
+  python -m pilot.fmcontext_read repeat                          K1: the runs against the stored study newsensor_guard
+  python -m pilot.fmcontext_read whole --run DIR --bundle B.npz  K2: a run with every window written against its metrics file
+
+Measure: the sum of the absolute error over steps 1 to 12 at the new sensors over the count of valid targets, on the windows
+of the stride, as a ratio to the arm `same`.  Writes results/fmcontext/compare/<portion>.md and .json.
+"""
+import argparse
+import json
+from pathlib import Path
+import statistics
+
+import numpy as np
+import torch
+
+from pilot.newsensor_compare import REPO
+from pilot.newsensor_zero import T95
+
+PERIODS = ('pems06:2020', 'pems06:2025', 'pems03:2020', 'pems03:2025')
+SEEDS, STUDY, STEPS, DAY = (59, 60, 61, 62, 63), 'newsensor_fmcontext', 12, 288
+RULES = ('mean', 'geo0', 'prof0', 'pinit')
+SINGLE, GROUPED, MARGIN = ('near', 'local', 'fit'), ('near_group', 'local_group'), .005
+CADENCE, RIDGES, FORGETS, SELECT = 64, (1., 100.), (1., .999, .995, .99), 1024
+
+
+def targets(period, portion, index, cohort='new'):
+    d, y = period.split(':')
+    z = np.load(REPO / 'results' / 'evost' / d / 'data' / 'bundles' / 'stae_s59to63' / ('%s_%s.npz' % (d.upper(), y)))
+    known = np.asarray(z['known/y%d' % (int(y) - 5)], bool)
+    raw = np.nan_to_num(np.asarray(z['raw_' + portion], np.float64)[:, ~known if cohort == 'new' else known], nan=0., posinf=0., neginf=0.)
+    v = np.lib.stride_tricks.sliding_window_view(raw, STEPS, axis=0)
+    return v[index], v[index + STEPS]
+
+
+def sums(forecast, y):
+    ok = y != 0
+    return np.stack([(np.abs(forecast - y) * ok).sum((1, 2)), ok.sum((1, 2))])
+
+
+def mae(s, rows=slice(None)):
+    return s[0][rows].sum() / s[1][rows].sum()
+
+
+def interval(d):
+    if len(d) < 2:
+        return dict(mean=d[0], lower=None, each=d)
+    mean = statistics.mean(d)
+    return dict(mean=mean, lower=mean - T95[len(d) - 1] * statistics.stdev(d) / len(d) ** .5, each=d)
+
+
+def calibrate(period, stride, cell):
+    """The calibrator of the release on the forecasts of a cell, from a zero start, on one window of `stride`; the two settings
+    have the lowest error on the first 1,024 windows of the validation portion.  Returns the test forecasts and the settings."""
+    from pilot import newsensor_cold
+    g = newsensor_cold.g
+    d, y = period.split(':')
+    data = {}
+    for portion in ('val', 'test'):
+        f = np.load(REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, stride)) / (cell + '.npy')).astype(np.float64)
+        index = np.arange(len(f)) * stride
+        data[portion] = targets(period, portion, index) + (f,)
+    x, t, b = (torch.as_tensor(np.concatenate([data[p][k] for p in ('val', 'test')]).copy()) for k in range(3))
+    valid = (t != 0).all(-1)
+    n_val, n, first = len(data['val'][2]), x.shape[1], SELECT // stride
+    bundle = np.load(REPO / 'results' / 'evost' / d / 'data' / 'bundles' / 'stae_s59to63' / ('%s_%s.npz' % (d.upper(), y)))
+    norm = json.loads(str(bundle['meta_json']))['norm'][str(int(y) - 5)]                       # no statistic of a new sensor before its arrival
+    x = (x - norm['mean']) / norm['std']
+    old = np.asarray(bundle['raw_train'], np.float64)[:, np.asarray(bundle['known/y%d' % (int(y) - 5)], bool)]
+    scale = float(old[np.isfinite(old) & (old != 0)].std())
+
+    def stream(grid, last):
+        r = len(grid)
+        ridge = torch.tensor([v[0] for v in grid]).repeat_interleave(n)
+        forget = torch.tensor([v[1] for v in grid]).repeat_interleave(n)
+        m = g.NodeRLS(n * r, STEPS, scale, ridge, forget, 'cpu')
+        out, used = torch.empty(last, n * r, STEPS, dtype=torch.float64), 0
+        for i in range(last):
+            if i % (CADENCE // stride) == 0:
+                while used <= i - STEPS // stride:
+                    m.update(x[used].repeat(r, 1), b[used].repeat(r, 1), t[used].repeat(r, 1), valid[used].repeat(r))
+                    used += 1
+            out[i] = m.predict(x[i].repeat(r, 1), b[i].repeat(r, 1))
+        return out.reshape(last, r, n, STEPS)
+
+    grid = [(a, f) for a in RIDGES for f in FORGETS]
+    trial, mask = stream(grid, first), (t[:first] != 0)
+    score = [float(((trial[:, k] - t[:first]).abs() * mask).sum() / mask.sum()) for k in range(len(grid))]
+    best = grid[int(np.argmin(score))]
+    return stream([best], len(x))[n_val:, 0].numpy(), best
+
+
+def load(period, portion, stride):
+    d, y = period.split(':')
+    folder = REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, stride))
+    ours, runs = {}, []
+    index = None
+    for s in SEEDS:
+        z = np.load(REPO / 'results' / 'evost' / ('%s_%s' % (d, y)) / ('%s_s%d' % (STUDY, s)) / 'forecasts.npz')
+        assert int(z['stride']) == stride
+        index = z['index']
+        truth = targets(period, portion, index)[1]
+        p = ('val', 'test').index(portion)
+        runs.append({str(a): z['new'][k][p].astype(np.float64) for k, a in enumerate(z['arms'])})
+    for f in sorted(folder.glob('*.npy')):
+        if f.stem != 'weekold' and not f.stem.endswith('.part'):
+            ours[f.stem] = np.load(f).astype(np.float64)
+            assert ours[f.stem].shape == truth.shape, f
+    return index, truth, ours, runs
+
+
+def fmt(v, digits=3):
+    return '-' if v is None else '%.*f' % (digits, v)
+
+
+def table(opt):
+    lines = ['# The borrowed context at new sensors: %s portion' % dict(val='validation', test='test')[opt.portion], '',
+             'Measure: the MAE over steps 1 to 12 at the new sensors as a ratio to the calibrated checkpoint of the target year (`same`), on one window of %d. '
+             'An arm of EvoST is the ratio of the means over five seeds. An arm of Chronos-2 has no seed.' % opt.stride, '']
+    result = dict(portion=opt.portion, stride=opt.stride, periods={})
+    for period in opt.periods:
+        index, truth, ours, runs = load(period, opt.portion, opt.stride)
+        day = np.minimum(index // DAY, index.max() // DAY - 1)
+        E = {a: [sums(r[a], truth) for r in runs] for a in runs[0]}
+        O = {a: sums(f, truth) for a, f in ours.items()}
+        for h, arm in ((64, opt.single), (256, opt.single)) if opt.single else ():
+            key = 'h%d_%s' % (h, arm)
+            if key in ours and 'c%d_res' % h in runs[0]:
+                E['mean of %s and c%d_res' % (key, h)] = [sums((ours[key] + r['c%d_res' % h]) / 2, truth) for r in runs]
+        if opt.single and opt.portion == 'test' and opt.calibrated:
+            f, best = calibrate(period, opt.calibrated, 'h64_' + opt.single)
+            at = np.arange(len(f)) * opt.calibrated
+            pick = np.flatnonzero(np.isin(at, index))
+            assert len(pick) == len(index)
+            O['h64_%s + cal' % opt.single] = sums(f[pick], truth)
+            result['periods'].setdefault(period, {})['calibrator'] = dict(ridge=best[0], forget=best[1])
+        same = [mae(s) for s in E['same']]
+        base = statistics.mean(same)
+        ratio = {a: statistics.mean(mae(s) for s in v) / base for a, v in E.items()}
+        ratio.update({a: mae(s) / base for a, s in O.items()})
+        best = {h: min((a for a in ratio if a.startswith('c%d_' % h) and a.split('_')[1] in RULES), key=ratio.get) for h in (0, 64, 256, 1024)}
+        rows = result['periods'].setdefault(period, {})
+        rows.update(same_mae=base, ratio=ratio, best=best, windows=len(index), new_sensors=int(truth.shape[1]))
+
+        def seeds(theirs, mine):
+            return interval([mae(E[theirs][k]) / same[k] - (mae(E[mine][k]) if mine in E else mae(O[mine])) / same[k] for k in range(len(runs))])
+
+        def days(theirs, mine):
+            out = []
+            for v in np.unique(day):
+                at = day == v
+                level = statistics.mean(mae(s, at) for s in E['same'])
+                value = lambda a: statistics.mean(mae(s, at) for s in E[a]) if a in E else mae(O[a], at)
+                out.append((value(theirs) - value(mine)) / level)
+            return interval(out)
+
+        if opt.single:
+            M, M0, cal = 'h64_' + opt.single, 'h0_' + opt.zero, 'h64_%s + cal' % opt.single
+            rows['A'] = dict(seeds(best[256], M), against=best[256])
+            rows['A_days'] = days(best[256], M)
+            rows['B'] = days('h64_retr', M)
+            if cal in O:
+                rows['C'] = dict(ours=ratio[cal], theirs=ratio['c1024_pinit'], difference=seeds('c1024_pinit', cal))
+            rows['reported'] = {k: v for k, v in dict(
+                short=days('h64_short', M), group=days('h64_group', M), rand=days('h64_rand', M), week=days('week', M),
+                equal_release=seeds(best[64], M), equal_res=seeds('c64_res', M), zero_release=seeds(best[0], M0), zero_stat=seeds('c0_stat', M0),
+                at_256_release=seeds(best[256], 'h256_' + opt.single), at_256_res=seeds('c256_res', 'h256_' + opt.single)).items()}
+    P = list(result['periods'])
+    arms = sorted({a for p in P for a in result['periods'][p]['ratio']}, key=lambda a: (not a.startswith(('h', 'week')), a))
+    lines += ['| Arm | %s | Mean |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
+    for a in arms:
+        v = [result['periods'][p]['ratio'].get(a) for p in P]
+        lines.append('| `%s` | %s | %s |' % (a, ' | '.join(fmt(x) for x in v), fmt(statistics.mean(v)) if None not in v else '-'))
+    lines.append('| MAE of `same` | %s | |' % ' | '.join(fmt(result['periods'][p]['same_mae']) for p in P))
+    if opt.portion == 'val' and not opt.single:
+        result['choice'] = {}
+        for label, hs in (('zero history', (0,)), ('64 and 256 windows', (64, 256))):
+            score = {a: statistics.mean(result['periods'][p]['ratio']['h%d_%s' % (h, a)] for p in P for h in hs) for a in SINGLE + GROUPED}
+            chosen = min(SINGLE, key=score.get)
+            group = min(GROUPED, key=score.get)
+            chosen = group if score[group] < score[chosen] - MARGIN else chosen
+            result['choice'][label] = dict(score=score, chosen=chosen)
+            lines += ['', '**Choice at %s:** `%s`. %s.' % (label, chosen, ', '.join('`%s` %s' % (a, fmt(v, 4)) for a, v in score.items()))]
+    if opt.single:
+        show = lambda r: '%s (%s)' % (fmt(r['mean']), fmt(r['lower']))
+        lines += ['', '## Lines', '', 'Each cell: the mean difference (lower end of the one-sided 95 % interval). M = `%s`, at zero history `%s`.' % (opt.single, opt.zero), '',
+                  '| Line | %s | Result |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
+        verdict = {}
+        for k, text in (('A', 'A: R(256) - M(64), pairs are the seeds'), ('B', 'B: `retr` - M(64), pairs are the days')):
+            ok = [result['periods'][p][k]['mean'] > 0 and result['periods'][p][k]['lower'] > 0 for p in P]
+            verdict[k] = sum(ok)
+            lines.append('| %s | %s | %s |' % (text, ' | '.join(show(result['periods'][p][k]) for p in P), '%s, %d of %d' % ('pass' if sum(ok) >= 3 else 'FAIL', sum(ok), len(P))))
+        if all('C' in result['periods'][p] for p in P):
+            ok = [result['periods'][p]['C']['ours'] <= result['periods'][p]['C']['theirs'] for p in P]
+            verdict['C'] = sum(ok)
+            lines.append('| C: M(64) + cal, `pinit` at 1,024 | %s | %s |' % (' | '.join('%s, %s' % (fmt(result['periods'][p]['C']['ours']), fmt(result['periods'][p]['C']['theirs'])) for p in P),
+                                                                           '%s, %d of %d' % ('pass' if sum(ok) >= 3 else 'FAIL', sum(ok), len(P))))
+        result['verdict'] = verdict
+        lines += ['', '## Reported, no line', '', 'Their error minus the error of M. Positive: M is better.', '', '| Against | %s |' % ' | '.join(P), '|---|' + '---|' * len(P)]
+        lines.append('| R(256), pairs are the days: mean (lower end), days won | %s |' % ' | '.join('%s, %d of %d' % (
+            show(result['periods'][p]['A_days']), sum(v > 0 for v in result['periods'][p]['A_days']['each']), len(result['periods'][p]['A_days']['each'])) for p in P))
+        for k in result['periods'][P[0]]['reported']:
+            lines.append('| %s | %s |' % (k, ' | '.join(show(result['periods'][p]['reported'][k]) for p in P)))
+    out = REPO / 'results' / 'fmcontext' / 'compare'
+    out.mkdir(parents=True, exist_ok=True)
+    name = opt.portion + ('_lines' if opt.single else '')
+    (out / (name + '.md')).write_text('\n'.join(lines) + '\n')
+    (out / (name + '.json')).write_text(json.dumps(result, indent=1, default=float) + '\n')
+    print('\n'.join(lines))
+
+
+def metrics(folder):
+    return {(r['portion'], r['cohort'], r['arm']): (r['calibrated']['H12_MAE'], r['calibrated']['valid_targets']) for r in map(json.loads, (folder / 'e3_metrics.jsonl').read_text().splitlines())}
+
+
+def repeat(opt):
+    worst = (0., None)
+    for period in opt.periods:
+        for s in SEEDS:
+            root = REPO / 'results' / 'evost' / period.replace(':', '_')
+            a, b = metrics(root / ('%s_s%d' % (STUDY, s))), metrics(root / ('newsensor_guard_s%d' % s))
+            both = sorted(set(a) & set(b))
+            worst = max(worst, max((abs(a[k][0] - b[k][0]), (period, s) + k) for k in both))
+    print('K1 %s: the largest difference of the MAE is %.6f at %s (%d cells in the last run)' % ('pass' if worst[0] < 5e-4 else 'FAIL', *worst, len(both)))
+
+
+def whole(opt):
+    folder, z = Path(opt.run), np.load(Path(opt.run) / 'forecasts.npz')
+    b = np.load(opt.bundle)
+    meta = json.loads(str(b['meta_json']))
+    year, rows, worst = int(meta['year']), metrics(folder), 0.
+    known = np.asarray(b['known/y%d' % (year - 5)], bool)
+    for p, portion in enumerate(('val', 'test')):
+        raw = np.nan_to_num(np.asarray(b['raw_' + portion], np.float64), nan=0.)
+        v = np.lib.stride_tricks.sliding_window_view(raw, STEPS, axis=0)[z['index'] + STEPS]
+        for cohort, arms, name in (('new', z['arms'], 'new'), ('old', z['arms_old'], 'old')):
+            y = v[:, ~known if cohort == 'new' else known]
+            for k, a in enumerate(arms):
+                s = sums(z[name][k][p].astype(np.float64), y)
+                assert int(s[1].sum()) == rows[portion, cohort, str(a)][1], (portion, cohort, a)
+                worst = max(worst, abs(mae(s) - rows[portion, cohort, str(a)][0]))
+    print('K2 %s: the largest difference of the MAE is %.6f' % ('pass' if worst < 1e-3 else 'FAIL', worst))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
+    sub = ap.add_subparsers(dest='mode', required=True)
+    p = sub.add_parser('table')
+    p.add_argument('--portion', choices=('val', 'test'), required=True)
+    p.add_argument('--single', metavar='ARM', help='M at 64 and 256 windows')
+    p.add_argument('--zero', metavar='ARM', help='M at zero history')
+    p.add_argument('--stride', type=int, default=8)
+    p.add_argument('--calibrated', type=int, default=4, help='the stride of the forecasts that the calibrator reads; 0 leaves line C out')
+    p.add_argument('--periods', nargs='+', default=PERIODS)
+    p = sub.add_parser('repeat')
+    p.add_argument('--periods', nargs='+', default=PERIODS)
+    p = sub.add_parser('whole')
+    p.add_argument('--run', required=True)
+    p.add_argument('--bundle', required=True)
+    opt = ap.parse_args()
+    with torch.no_grad():
+        dict(table=table, repeat=repeat, whole=whole)[opt.mode](opt)
+
+
+if __name__ == '__main__':
+    main()

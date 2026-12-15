@@ -11,7 +11,10 @@ Environment:
   EVOST_UPSTREAM        the upstream tree (default: ../EvoST beside this repository)
   NEWSENSOR_HISTORIES   the histories of the curve in windows (default "0,64,256,512,1024,2048")
   NEWSENSOR_PARTS       a space list of `curve`, `oracle`, `method`, `blend` and `guard` (default: `curve oracle`; the study
-                        names `newsensor_method`, `newsensor_blend` and `newsensor_guard` of the runner set the last three)
+                        names `newsensor_method`, `newsensor_blend` and `newsensor_guard` of the runner set the last three;
+                        `newsensor_fmcontext` sets the part `fmcontext`)
+  NEWSENSOR_DUMP_STRIDE n > 0 writes the calibrated forecasts of one stream window of n to <out>/forecasts.npz: every arm at
+                        the new sensors, the arms same and konly at the established sensors
   NEWSENSOR_BLEND_ARMS  the arms of the part `blend` among ser, mix, res (default: the three)
                         mix: stat + gamma x (ser - stat), one gamma per history from the established sensors by leave-one-out
                         res: ser + a kernel ridge map from the static data to the row that the series fit does not explain
@@ -42,6 +45,8 @@ Part `guard`: the split read (plan, Section 5e).
   c<h>_<scheme>_split   the forecast of a new sensor comes from the pass on all sensors with the table of <scheme>; the forecast
                         of an established sensor comes from a pass on the established sensors alone, as in the arm konly.
   Arms: konly, c0_stat_split, c<h>_res_split for h in 64, 256, 512, and the arms of the part `blend` without mix.
+
+Part `fmcontext` (Survey/experiments/fmcontext-plan.md): the arms that a foundation model with a borrowed context is compared with.
 """
 import json
 import os
@@ -68,6 +73,7 @@ ORACLE = ('tgt', 'proj', 'proja')
 METHOD, METHOD_H, CANDIDATES = ('ser', 'stat', 'mix', 'res'), (64, 256, 1024), 100
 BLEND_H, BLEND_ARMS = (64, 256, 512), tuple(os.environ.get('NEWSENSOR_BLEND_ARMS', 'ser mix res').split())
 RELEASED, SPLIT = ('mean', 'geo0', 'prof0', 'pinit'), '_split'
+DUMP_STRIDE, DUMP_OLD = int(os.environ.get('NEWSENSOR_DUMP_STRIDE', '0')), ('same', 'konly')
 STATIC_GRID = dict(sigma_km=(1., 3., 10., 30.), other_type=(0., .3, 1.), other_road=(.3, 1.), offset=(0., .1), ridge=(1e-3, 1e-2, 1e-1, 1., 10.))
 
 
@@ -401,6 +407,12 @@ def arms_of(B, seed):
         wanted += [(1024, s) for s in ('prof0', 'pinit', 'ser')]
         names = {a['name'] for a in arms}
         arms += [arm('konly', B.old, 'konly')] + [cold(h, s) for h, s in wanted if 'c%d_%s' % (h, s) not in names and (geo or s != 'geo0')]
+    if 'fmcontext' in PARTS:
+        assert geo and (B.path.parent.parent / 'static' / B.path.name).exists(), 'the part fmcontext needs the graph and the static bundle'
+        arms = [arm('same', B.year, 'full'), arm('konly', B.old, 'konly')]
+        arms += [cold(h, s) for h, s in [(0, s) for s in ('mean', 'geo0', 'stat')] + [(64, s) for s in ('geo0', 'prof0', 'pinit', 'res')]
+                 + [(256, s) for s in ('prof0', 'pinit', 'res')] + [(1024, s) for s in ('prof0', 'pinit')]]
+    B.info['arm_names'] = [a['name'] for a in arms]
     return arms
 
 
@@ -426,6 +438,33 @@ def make_chunks(B, weights, adj, device, arms, pieces):
     return T, chunk_fn
 
 
+def stream(model, T, chunk_fn, delay=12, cadence=64, on_window=None, chunk=512):
+    """g.rls_stream; the final stream over validation and test also writes the forecasts of one window of DUMP_STRIDE."""
+    B = e10.RefreshBundle.last
+    names = B.info.get('arm_names', [])
+    if not DUMP_STRIDE or on_window is None or len(model.count) != B.n * len(names):           # the selection streams have 8 settings of one arm
+        return released_stream(model, T, chunk_fn, delay, cadence, on_window, chunk)
+    assert len(names) != len(e3.RIDGES) * len(e3.FORGETS) and len(B.z['raw_val']) == len(B.z['raw_test'])
+    K, U = B.split(model.device)
+    half, new, old, index = T // 2, [], [], []
+
+    def keep(t, pred, y, count):
+        on_window(t, pred, y, count)
+        if (t % half) % DUMP_STRIDE == 0:
+            p = pred.reshape(len(names), B.n, -1).float()
+            new.append(p[:, U].cpu())
+            old.append(p[[names.index(a) for a in DUMP_OLD]][:, K].cpu())
+            index.append(t % half)
+
+    out = released_stream(model, T, chunk_fn, delay, cadence, keep, chunk)
+    both = lambda v: torch.stack(v, 1).reshape(v[0].shape[0], 2, len(index) // 2, *v[0].shape[1:]).numpy()
+    np.savez(Path(sys.argv[sys.argv.index('--out') + 1]).resolve() / 'forecasts.npz', arms=np.asarray(names), arms_old=np.asarray(DUMP_OLD),
+             stride=DUMP_STRIDE, index=np.asarray(index[:len(index) // 2]), new=both(new), old=both(old))
+    return out
+
+
+released_stream = g.rls_stream
+g.rls_stream = stream
 e3.Bundle = NewSensorBundle
 e3.arms_of = arms_of
 e3.make_chunks = make_chunks

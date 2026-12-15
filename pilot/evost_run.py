@@ -24,7 +24,8 @@ maintain   runs the studies `maintenance` and `prompt` of the upstream tree for 
            when that file exists (bundles/gcn/, from `export_bundles.py graph`).
            A study whose name starts with `newsensor` is ours (pilot/newsensor_cold.py), under the protocol of `cold`.
            The study `newsensor_method` runs its part `method` (the identity in closed form); `newsensor_blend` and
-           `newsensor_guard` run the parts `blend` and `guard`.
+           `newsensor_guard` run the parts `blend` and `guard`; `newsensor_fmcontext` runs the part `fmcontext` and
+           writes the forecasts of one stream window of 8 (NEWSENSOR_DUMP_STRIDE overrides the step).
 
 Outputs: results/evost/<district>/train/<year>_s<seed>.json (seconds, epochs, peak memory, test errors),
 results/evost/<district>/data/ (checkpoints, logs, bundles; large), results/evost/<district>_<year>/<study>_s<seed>/ (the
@@ -267,7 +268,8 @@ def maintain(opt):
             cmd = [sys.executable, '-u'] + driver + ['--bundle', str(bundle), '--seed', str(seed), '--out', str(target), '--device', opt.device] + (['--max-windows', str(opt.max_windows)] if opt.max_windows else [])
             began = time.time()
             code = subprocess.run(cmd, cwd=UP, env=dict(os.environ, EVOST_UPSTREAM=str(UP), EVOST_CLOSED_STUDY='budget' if study == 'closed_budget' else '',
-                                                           **({'NEWSENSOR_PARTS': study.split('_')[1]} if study in ('newsensor_method', 'newsensor_blend', 'newsensor_guard') else {}))).returncode
+                                                           **({'NEWSENSOR_PARTS': study.split('_')[1]} if study in ('newsensor_method', 'newsensor_blend', 'newsensor_guard', 'newsensor_fmcontext') else {}),
+                                                           **({'NEWSENSOR_DUMP_STRIDE': os.environ.get('NEWSENSOR_DUMP_STRIDE', '8')} if study == 'newsensor_fmcontext' else {}))).returncode
             row = dict(study=study, district=d, year=year, seed=seed, wall_seconds=time.time() - began, returncode=code, device=opt.device,
                        max_windows=opt.max_windows, upstream=upstream_commit(), host=os.uname().nodename, job=os.environ.get('SLURM_JOB_ID'))
             with open(root / 'wall.jsonl', 'a') as f:
