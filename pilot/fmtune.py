@@ -3,7 +3,8 @@ only; ``fused`` also reads the forecasts of STID trained on the first b days, wi
 
     python -m pilot.fmtune timing                                        (a GPU; seconds, memory, the stored zero-shot error)
     python -m pilot.fmtune context                                       (a GPU; zero-shot, 1 to 28 days of context, source windows)
-    python -m pilot.fmtune before                                        (the BasicTS venv; STID in the week before the test part)
+    python -m pilot.fmtune before                                        (the BasicTS venv; STID in the two weeks before the test part)
+    python -m pilot.fmtune zero                                          (a GPU; zero-shot, 7 to 28 days of context, choice and test windows)
     python -m pilot.fmtune fit --arm plain --out pems04 metrla --lr 1e-5 (a GPU; a fit that chooses, scored at the two cities left out)
     python -m pilot.fmtune choose --arm plain                            (the choice and the gate, on source cities only)
     python -m pilot.fmtune final --arm plain --target pems04 --seed 0    (a GPU; refuses to run unless the gate is met)
@@ -16,7 +17,6 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
-import math
 import os
 import time
 from pathlib import Path
@@ -27,13 +27,15 @@ from pilot import fmroute_long as fl
 from pilot.fmroute_cross import frozen, side_errors, train_end
 from pilot.fmroute_neural import recent_rows
 
-H, PATCH, CONTEXT, DAY = fl.H, 16, 2016, 288
+H, PATCH, DAY = fl.H, 16, 288
 LENGTHS, SEEDS, TARGETS = fl.LENGTHS, fl.SEEDS, fl.SCORED
 CITIES = TARGETS + ("pems03", "pems07")
 PAIRS = (("pems04", "metrla"), ("pems08", "pemsbay"), ("pems04", "pems08"), ("metrla", "pemsbay"))
-ROOT = Path("results/fmtune/crosscity_in2016_out12")
-GROUP, WINDOWS, NEW_LR = 128, 2, 1e-3
+ROOT = Path("results/fmtune/crosscity_out12")
+GROUP, GROUPS, NEW_LR = 128, 2, 1e-3
+FIT_DAYS, ZERO_DAYS = (7, 14), (7, 14, 28)
 RATES, STEPS, MARKS = (1e-6, 1e-5, 1e-4), 2000, (500, 1000, 2000)
+FUSED_DAYS = {"pems04": (7, 14, 21), "pems08": (7, 14, 21), "metrla": (7, 14, 30), "pemsbay": (14, 30, 45)}
 TEST_STRIDE = {"pems04": 6, "pems08": 6, "metrla": 12, "pemsbay": 12}
 HALF = {"pems04": 14, "pems08": 14, "metrla": 30, "pemsbay": 45}
 GATE = {"plain": 0.99, "fused": 0.995}
@@ -42,6 +44,11 @@ CONTEXT_DAYS = (1, 3, 7, 14, 28)
 
 
 # ------------------------------------------------------------------------------------------------------------------ data
+def context_days(b: int, allowed: tuple) -> int:
+    """A budget of b days holds the context too."""
+    return max(d for d in allowed if d <= b)
+
+
 def values(ds: str, basicts: Path, device):
     import torch
     x = np.array(fl.record(ds, basicts)[:, :, 0], dtype=np.float32)
@@ -74,24 +81,24 @@ class Local:
             F = [np.load(sd / f"forward_in{L}_days{b}_seed{seed}.npy") for L in LENGTHS]
         else:
             rows = test_rows(ds, n)[0]
-            rows = np.concatenate([np.arange(rows[0] - CONTEXT, rows[0]), rows])
+            rows = np.concatenate([np.arange(rows[0] - DAY * FIT_DAYS[-1], rows[0]), rows])
             F = [np.concatenate([np.load(ROOT / "before" / f"{ds}_in{L}_days{b}_seed{seed}.npy"), np.load(sd / f"test_in{L}_days{b}_seed{seed}.npy")]) for L in LENGTHS]
         pos = np.full(n + 1, -1, dtype=np.int64)
         pos[rows] = np.arange(len(rows))
         self.rows, self.pos = rows, torch.from_numpy(pos).to(device)
         self.F = torch.from_numpy(np.stack(F, 1).astype(np.float32)).to(device)                     # [W, 2, 12, N]
 
-    def read(self, r: int, sensors):
-        """[G, 2, CONTEXT + 12]: the forecasts issued each 12 rows up to r; every one reads rows before its own first target row."""
+    def read(self, r: int, sensors, steps: int):
+        """[G, 2, steps + 12]: the forecasts issued each 12 rows up to r; every one reads rows before its own first target row."""
         import torch
-        k = torch.arange(r - CONTEXT, r + 1, H, device=self.pos.device)
+        k = torch.arange(r - steps, r + 1, H, device=self.pos.device)
         p = torch.where(k >= 0, self.pos[k.clamp_min(0)], -1)
         v = self.F[p.clamp_min(0)][..., sensors]
-        v = torch.where((p >= 0)[:, None, None, None], v, torch.nan)                                  # [169, 2, 12, G]
+        v = torch.where((p >= 0)[:, None, None, None], v, torch.nan)                                  # [blocks, 2, 12, G]
         return v.permute(3, 1, 0, 2).reshape(len(sensors), 2, -1)
 
 
-def context_of(x, r: int, sensors, steps: int = CONTEXT):
+def context_of(x, r: int, sensors, steps: int):
     import torch
     c = x[max(r - steps, 0):r][:, sensors].T
     return torch.nn.functional.pad(c, (steps - c.shape[1], 0), value=torch.nan)
@@ -150,15 +157,15 @@ def build(arm: str, device):
     return Tuned().to(device)
 
 
-def forecast(model, x, rows, local: Local | None = None, steps: int = CONTEXT, amp: bool = True) -> np.ndarray:
-    """[W, 12, N]: every sensor of the city in one group, the median."""
+def forecast(model, x, rows, days: int, local: Local | None = None, amp: bool = False) -> np.ndarray:
+    """[W, 12, N]: every sensor of the city in one group, the median, with `days` of context."""
     import torch
     sensors = torch.arange(x.shape[1], device=x.device)
-    groups, out = torch.zeros_like(sensors), np.empty((len(rows), H, x.shape[1]), dtype=np.float32)
+    steps, groups, out = DAY * days, torch.zeros_like(sensors), np.empty((len(rows), H, x.shape[1]), dtype=np.float32)
     model.eval()
     with torch.no_grad(), torch.autocast("cuda", torch.bfloat16, enabled=amp and x.is_cuda):
         for i, r in enumerate(rows):
-            q, scale = model(context_of(x, int(r), sensors, steps), groups, local.read(int(r), sensors) if local else None)
+            q, scale = model(context_of(x, int(r), sensors, steps), groups, local.read(int(r), sensors, steps) if local else None)
             out[i] = model.point(q.float(), scale).T.cpu().numpy()
     return out
 
@@ -174,29 +181,27 @@ def fit(arm: str, sources: tuple, lr: float, seed: int, stop: int, basicts: Path
     new = [p for k, p in model.named_parameters() if not k.startswith("base.")]
     opt = torch.optim.AdamW([{"params": list(model.base.parameters()), "lr": lr}] + ([{"params": new, "lr": NEW_LR}] if new else []), weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda k: 1 - k / steps)
-    groups = torch.arange(WINDOWS, device=device).repeat_interleave(GROUP)
+    groups = torch.zeros(GROUP, dtype=torch.long, device=device)
     t0, total = time.time(), 0.0
     for step in range(1, stop + 1):
-        c, y, s = [], [], []
-        for _ in range(WINDOWS):
-            ds = sources[rng.integers(len(sources))]
-            x = X[ds]
+        model.train()
+        for _ in range(GROUPS):
+            ds, length = sources[rng.integers(len(sources))], DAY * int(rng.choice(FIT_DAYS))
+            x, local = X[ds], None
             sensors = torch.from_numpy(rng.permutation(x.shape[1])[:GROUP]).to(device)
             if arm == "fused":
                 e = episodes[ds][rng.integers(len(episodes[ds]))]
                 r = int(e.rows[rng.integers(len(e.rows))])
-                s.append(e.read(r, sensors))
+                local = e.read(r, sensors, length)
             else:
                 r = int(rng.integers(DAY, train_end(ds, len(x)) - H + 1))
-            c.append(context_of(x, r, sensors)); y.append(x[r:r + H][:, sensors].T)
-        model.train()
-        with torch.autocast("cuda", torch.bfloat16, enabled=device.type == "cuda"):
-            q, scale = model(torch.cat(c), groups, torch.cat(s) if s else None)
-        loss = model.loss(q.float(), scale, torch.cat(y))
-        loss.backward()
+            with torch.autocast("cuda", torch.bfloat16, enabled=device.type == "cuda"):
+                q, scale = model(context_of(x, r, sensors, length), groups, local)
+            loss = model.loss(q.float(), scale, x[r:r + H][:, sensors].T) / GROUPS
+            loss.backward()
+            total += float(loss.detach())
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step(); sched.step(); opt.zero_grad(set_to_none=True)
-        total += float(loss.detach())
         if step % 100 == 0:
             print(f"{arm} step {step} loss {total / 100:.4f} {(time.time() - t0) / step:.3f} s per step", flush=True)
             total = 0.0
@@ -211,7 +216,7 @@ def mae(p: np.ndarray, y: np.ndarray) -> float:
 
 def blends(rows: np.ndarray, y: np.ndarray, frozen_side: np.ndarray, local: dict, length: int) -> dict:
     """MAE of the blends with no learned network; 2 sides read STID with the chosen input length, 3 sides read both lengths."""
-    out = {}
+    out = {"alone": mae(frozen_side, y)}
     for k, F in ((2, [frozen_side, local[length]]), (3, [frozen_side] + [local[L] for L in LENGTHS])):
         out[f"mean{k}"] = mae(sum(F) / k, y)
         e = np.stack([recent_rows(rows, x, SPAN) for x in side_errors(y, F)])
@@ -259,11 +264,11 @@ def cmd_timing(args, basicts: Path, device) -> int:
         for amp in (False, True):
             m = build("plain", device)
             t0 = time.time()
-            p = forecast(m, x, rows, amp=amp)
+            p = forecast(m, x, rows, 7, amp=amp)
             out[ds][f"bf16 {amp}"] = {"mae": mae(p, y), "largest gap": float(np.abs(p - old).max()), "seconds per window": (time.time() - t0) / len(rows)}
         f, e = build("fused", device), Local(ds, 14, 0, n, device)
         t0 = time.time()
-        out[ds]["fused at step 0"] = {"mae": mae(forecast(f, x, rows, e), y), "seconds per window": (time.time() - t0) / len(rows)}
+        out[ds]["fused at step 0"] = {"mae": mae(forecast(f, x, rows, 7, e), y), "seconds per window": (time.time() - t0) / len(rows)}
         print(json.dumps({ds: out[ds]}), flush=True)
     for arm in ("plain", "fused"):
         torch.cuda.reset_peak_memory_stats()
@@ -286,7 +291,7 @@ def cmd_context(args, basicts: Path, device) -> int:
         res[ds] = {}
         for d in CONTEXT_DAYS:
             t0 = time.time()
-            res[ds][d] = {"mae": mae(forecast(model, x, rows, steps=DAY * d), y), "seconds per window": (time.time() - t0) / len(rows)}
+            res[ds][d] = {"mae": mae(forecast(model, x, rows, d, amp=True), y), "seconds per window": (time.time() - t0) / len(rows)}
         print(ds, json.dumps(res[ds]), flush=True)
     (ROOT / "context.json").write_text(json.dumps(res, indent=2))
     return 0
@@ -296,7 +301,7 @@ def cmd_before(args, basicts: Path, device) -> int:
     for ds in TARGETS:
         data = fl.record(ds, basicts)
         first = int(test_rows(ds, len(data))[0][0])
-        rows = np.arange(first - CONTEXT, first)
+        rows = np.arange(first - DAY * FIT_DAYS[-1], first)
         for b, L, seed in itertools.product(fl.CITY[ds]["days"], LENGTHS, SEEDS):
             path = ROOT / "before" / f"{ds}_in{L}_days{b}_seed{seed}.npy"
             if path.exists():
@@ -308,6 +313,20 @@ def cmd_before(args, basicts: Path, device) -> int:
                 return 1
             save(path, fl.forecast(model, data, rows, L, float(x.mean()), float(x.std()), device))
         print("before", ds, "done", flush=True)
+    return 0
+
+
+def cmd_zero(args, basicts: Path, device) -> int:
+    """The zero-shot side: the choice windows in the precision of the fits that choose, the scored test windows in float32."""
+    model = build("plain", device)
+    for part, ds in itertools.product(("choice", "test"), TARGETS):
+        x = values(ds, basicts, device)
+        rows, at = (choice_rows(ds, len(x)), slice(None)) if part == "choice" else test_rows(ds, len(x))
+        for d in FIT_DAYS if part == "choice" else ZERO_DAYS[1:]:
+            path, t0 = ROOT / "zero" / f"{part}_{ds}_context{d}.npy", time.time()
+            if not path.exists():
+                save(path, forecast(model, x, rows[at], d, amp=part == "choice"))
+                print(part, ds, d, f"{time.time() - t0:.0f} s", flush=True)
     return 0
 
 
@@ -327,10 +346,11 @@ def cmd_fit(args, basicts: Path, device) -> int:
             x = values(ds, basicts, device)
             rows = choice_rows(ds, len(x))
             if args.arm == "plain":
-                save(d / f"{ds}_step{step}.npy", forecast(model, x, rows))
+                for c in FIT_DAYS:
+                    save(d / f"{ds}_context{c}_step{step}.npy", forecast(model, x, rows, c, amp=True))
             else:
                 for b in fl.CITY[ds]["days"]:
-                    save(d / f"{ds}_days{b}_step{step}.npy", forecast(model, x, rows, Local(ds, b, 0, len(x), device)))
+                    save(d / f"{ds}_days{b}_step{step}.npy", forecast(model, x, rows, context_days(b, FIT_DAYS), Local(ds, b, 0, len(x), device), amp=True))
         print(f"scored step {step} {time.time() - t0:.0f} s", flush=True)
     (d / "done.json").write_text(json.dumps({"sources": sources, "seconds": time.time() - t0}))
     return 0
@@ -339,7 +359,7 @@ def cmd_fit(args, basicts: Path, device) -> int:
 def cmd_choose(args, basicts: Path, device) -> int:
     """Ratios at the two cities that a fit leaves out; the target of a choice is one of them and only the other one is read."""
     arm, cells, info = args.arm, {}, {}
-    rates = RATES if arm == "plain" else (json.loads((ROOT / "choice_plain.json").read_text())["rate of the fused arm"],)
+    rates = [lr for lr in RATES if all((choice_dir("plain", out, lr) / "done.json").exists() for out in PAIRS)] if arm == "plain" else (json.loads((ROOT / "choice_plain.json").read_text())["rate of the fused arm"],)
     plain = json.loads((ROOT / "choice_plain.json").read_text())["targets"] if arm == "fused" else None
     for out, lr, step in itertools.product(PAIRS, rates, MARKS):
         for C in out:
@@ -349,12 +369,12 @@ def cmd_choose(args, basicts: Path, device) -> int:
             y = fl.targets_of(data, rows)
             d = choice_dir(arm, out, lr)
             if arm == "plain":
-                bar = {"zero-shot": mae(stored_frozen(C, len(data), rows), y)}
-                val = {"zero-shot": mae(np.load(d / f"{C}_step{step}.npy"), y)}
+                bar = {c: mae(np.load(ROOT / "zero" / f"choice_{C}_context{c}.npy"), y) for c in FIT_DAYS}
+                val = {c: mae(np.load(d / f"{C}_context{c}_step{step}.npy"), y) for c in FIT_DAYS}
             else:
                 p = plain[D]
-                F = np.load(choice_dir("plain", out, p["lr"]) / f"{C}_step{p['step']}.npy")
-                bar = {b: min(blends(rows, y, F, source_side(C, b, 0, rows), fl.chosen_length(C, b)).values()) for b in fl.CITY[C]["days"]}
+                F = {c: np.load(choice_dir("plain", out, p["lr"]) / f"{C}_context{c}_step{p['step']}.npy") for c in FIT_DAYS}
+                bar = {b: min(blends(rows, y, F[context_days(b, FIT_DAYS)], source_side(C, b, 0, rows), fl.chosen_length(C, b)).values()) for b in fl.CITY[C]["days"]}
                 val = {b: mae(np.load(d / f"{C}_days{b}_step{step}.npy"), y) for b in fl.CITY[C]["days"]}
             ratio = {k: val[k] / bar[k] for k in bar}
             cells.setdefault(D, {}).setdefault((lr, step), []).append(float(np.mean(list(ratio.values()))))
@@ -396,10 +416,11 @@ def cmd_final(args, basicts: Path, device) -> int:
     rows, at = test_rows(D, len(x))
     t0 = time.time()
     if arm == "plain":
-        save(ROOT / "test" / f"{arm}_{D}_s{seed}.npy", forecast(model, x, rows[at]))
+        for d in FIT_DAYS:
+            save(ROOT / "test" / f"{arm}_{D}_context{d}_s{seed}.npy", forecast(model, x, rows[at], d))
     else:
-        for b in fl.CITY[D]["days"]:
-            save(ROOT / "test" / f"{arm}_{D}_days{b}_s{seed}.npy", forecast(model, x, rows[at], Local(D, b, seed, len(x), device, "test")))
+        for b in FUSED_DAYS[D]:
+            save(ROOT / "test" / f"{arm}_{D}_days{b}_s{seed}.npy", forecast(model, x, rows[at], context_days(b, FIT_DAYS), Local(D, b, seed, len(x), device, "test")))
     done.write_text(json.dumps({"lr": c["lr"], "step": c["step"], "sources": sources, "fit seconds": seconds, "test seconds": time.time() - t0, "windows": len(at)}))
     print(f"final {arm} {D} seed {seed} fit {seconds:.0f} s", flush=True)
     return 0
@@ -409,51 +430,61 @@ def cell(v) -> str:
     return f"{np.mean(v):.4f} ± {np.std(v, ddof=1):.4f}"
 
 
+def first_day(cells: dict, side: str, t: float):
+    """The smallest budget at which the side alone, or its blend of recent errors with STID at two lengths, is at or below T*."""
+    return next((b for b, c in sorted(cells.items()) if min(np.mean(c[side]["alone"]), np.mean(c[side]["recent3"])) <= t), None)
+
+
 def cmd_table(args, basicts: Path, device) -> int:
     fused = (ROOT / "choice_fused.json").exists() and json.loads((ROOT / "choice_fused.json").read_text())["gate"]
     L = ["# fmtune: Chronos-2 fine-tuned on other cities", "",
          "Masked MAE, mean of the 12 steps, on every 6th (flow) or 12th (speed) common test window, mean ± the standard deviation (ddof = 1) over 3 seeds.",
-         "T*: STID on the full training part.  Z: Chronos-2, zero-shot.  F: Chronos-2 fine-tuned on five other cities.  Blends hold a frozen side and STID on",
-         "the first b days; 3 sides read STID with 12 and with 288 input steps.  K(b): the lowest of the four blends with F.", ""]
+         "T*: STID on the full training part.  Z: Chronos-2, zero-shot.  F: Chronos-2 fine-tuned on five other cities.  A budget of b days holds the context:",
+         "Z reads the largest of 7, 14 and 28 days that b holds, F and the fused arm the largest of 7 and 14.  Recent: the blend with STID on b days at 12 and",
+         "at 288 input steps, weights from recent errors.  K(b): the lowest of Z and F alone and of their four blends.", ""]
     res = {}
     for D in TARGETS:
         data = fl.record(D, basicts)
         n = len(data)
         rows, at = test_rows(D, n)
-        y = fl.targets_of(data, rows)[at]
-        rows = rows[at]
+        y, rows = fl.targets_of(data, rows)[at], rows[at]
         star = next(c for c in json.loads(fl.TABLE.read_text())["cities"] if c["dataset"] == D)
         T = [mae(np.load(fl.root(D) / "stid" / f"test_in{star['L_star']}_full_seed{s}.npy", mmap_mode="r")[at], y) for s in SEEDS]
         C = np.load(fl.CITY[D]["chronos"], mmap_mode="r")
-        Z = np.asarray(C[len(C) - fl.common_count(n):])[at]
-        F = [np.load(ROOT / "test" / f"plain_{D}_s{s}.npy") for s in SEEDS]
-        t, sig, f = float(np.mean(T)), float(np.std(T, ddof=1)), [mae(p, y) for p in F]
-        r = {"T": T, "T all windows": star["T_star"], "Z": mae(Z, y), "Z all windows": star["chronos2"], "F": f, "days": {}}
-        L += [f"## {D}", "", f"T* = {t:.4f} ± {sig:.4f} (all windows {star['T_star']:.4f}).  Z = {r['Z']:.4f} (all windows {star['chronos2']:.4f}).  "
-              f"F = {cell(f)}: {100 * (np.mean(f) / r['Z'] - 1):+.2f} % against Z, {100 * (np.mean(f) / t - 1):+.2f} % against T*.", "",
-              "| Days | Best blend with Z | Recent errors, 3 sides, Z | Recent errors, 3 sides, F | Against T* | K(b) | Fused | Against T* | K(b) minus fused, in sigma* |", "|---|---|---|---|---|---|---|---|---|"]
+        Z = {7: np.asarray(C[len(C) - fl.common_count(n):])[at]} | {d: np.load(ROOT / "zero" / f"test_{D}_context{d}.npy") for d in ZERO_DAYS[1:]}
+        F = {d: [np.load(ROOT / "test" / f"plain_{D}_context{d}_s{s}.npy") for s in SEEDS] for d in FIT_DAYS}
+        t, sig = float(np.mean(T)), float(np.std(T, ddof=1))
+        r = {"T": T, "T all windows": star["T_star"], "Z": {d: mae(p, y) for d, p in Z.items()}, "Z with 7 days, all windows": star["chronos2"],
+             "F": {d: [mae(p, y) for p in v] for d, v in F.items()}, "days": {}}
+        L += [f"## {D}", "", f"T* = {t:.4f} ± {sig:.4f} (all windows {star['T_star']:.4f}).  Z with 7 days on all windows: {star['chronos2']:.4f}.", "",
+              "| Context, days | Z | Against T* | F | Against T* | F against Z |", "|---|---|---|---|---|---|"]
+        for d in ZERO_DAYS:
+            z, f = r["Z"][d], r["F"].get(d)
+            L.append(f"| {d} | {z:.4f} | {100 * (z / t - 1):+.2f} % | " + (f"{cell(f)} | {100 * (np.mean(f) / t - 1):+.2f} % | {100 * (np.mean(f) / z - 1):+.2f} % |" if f else "| | |"))
+        L += ["", "| Days | Recent, Z | Against T* | Recent, F | Against T* | K(b) | Fused | Against T* | K(b) minus fused, in sigma* |", "|---|---|---|---|---|---|---|---|---|"]
         for b in fl.CITY[D]["days"]:
             q = {"Z": [], "F": []}
             for s in SEEDS:
                 S = test_side(D, b, s, at)
-                q["Z"].append(blends(rows, y, Z, S, fl.chosen_length(D, b))); q["F"].append(blends(rows, y, F[s], S, fl.chosen_length(D, b)))
-            m = {a: {k: [v[k] for v in q[a]] for k in q[a][0]} for a in q}
-            E = [mae(np.load(ROOT / "test" / f"fused_{D}_days{b}_s{s}.npy"), y) for s in SEEDS] if fused else None
-            kz, kf = (min(m[a], key=lambda k: np.mean(m[a][k])) for a in "ZF")
-            r["days"][b] = {"blends": m, "fused": E, "K": [kf, float(np.mean(m["F"][kf]))]}
-            rf = m["F"]["recent3"]
-            L.append(f"| {b} | {np.mean(m['Z'][kz]):.4f} ({kz}) | {cell(m['Z']['recent3'])} | {cell(rf)} | {100 * (np.mean(rf) / t - 1):+.2f} % | {np.mean(m['F'][kf]):.4f} ({kf}) | "
-                     + (f"{cell(E)} | {100 * (np.mean(E) / t - 1):+.2f} % | {(np.mean(m['F'][kf]) - np.mean(E)) / sig:+.1f} |" if E else "| | |"))
+                q["Z"].append(blends(rows, y, Z[context_days(b, ZERO_DAYS)], S, fl.chosen_length(D, b)))
+                q["F"].append(blends(rows, y, F[context_days(b, FIT_DAYS)][s], S, fl.chosen_length(D, b)))
+            c = {a: {k: [v[k] for v in q[a]] for k in q[a][0]} for a in q}
+            side, name = min(itertools.product("ZF", c["Z"]), key=lambda k: np.mean(c[k[0]][k[1]]))
+            c["K"] = [f"{side} {name}", float(np.mean(c[side][name]))]
+            c["fused"] = E = [mae(np.load(ROOT / "test" / f"fused_{D}_days{b}_s{s}.npy"), y) for s in SEEDS] if fused and b in FUSED_DAYS[D] else None
+            r["days"][b] = c
+            L.append(f"| {b} | " + " | ".join(f"{cell(c[a]['recent3'])} | {100 * (np.mean(c[a]['recent3']) / t - 1):+.2f} %" for a in "ZF") + f" | {c['K'][1]:.4f} ({c['K'][0]}) | "
+                     + (f"{cell(E)} | {100 * (np.mean(E) / t - 1):+.2f} % | {(c['K'][1] - np.mean(E)) / sig:+.1f} |" if E else "| | |"))
+        r["first day"] = {a: first_day(r["days"], a, t) for a in "ZF"}
+        L += ["", f"First budget at or below T*: {r['first day']['Z']} days with Z, {r['first day']['F']} days with F.", ""]
         res[D] = r
-        L.append("")
-    better = [D for D, r in res.items() if r["Z"] - np.mean(r["F"]) > 2 * np.std(r["F"], ddof=1)]
-    in_days = [D for D, r in res.items() if np.mean(r["F"]) <= np.mean(r["T"]) or any(
-        b <= HALF[D] and np.mean(c["blends"]["F"]["recent3"]) <= np.mean(r["T"]) < np.mean(c["blends"]["Z"]["recent3"]) for b, c in r["days"].items())]
+    better = [D for D, r in res.items() if r["Z"][14] - np.mean(r["F"][14]) > 2 * np.std(r["F"][14], ddof=1)]
+    in_days = [D for D, r in res.items() if r["first day"]["F"] and r["first day"]["F"] <= HALF[D] and r["first day"]["F"] < (r["first day"]["Z"] or 999)]
     method = [D for D, r in res.items() if any(b <= HALF[D] and c["fused"] and np.mean(c["fused"]) <= np.mean(r["T"])
                                                and c["K"][1] - np.mean(c["fused"]) > 2 * np.std(r["T"], ddof=1) for b, c in r["days"].items())]
-    L += ["## Lines", "", f"- Line A (F below Z by more than two standard deviations of F): {len(better)} of 4 cities {better}; needs 3.",
-          f"- Line B (T* with at most half of the training part, with F and known blends): {len(in_days)} of 4 cities {in_days}; needs 2.",
-          f"- Line C (the fused arm at or below T* there and below K(b) by more than 2 sigma*): " + (f"{len(method)} of 4 cities {method}; needs 2." if fused else "not run, its gate is not met.")]
+    L += ["## Lines", "", f"- Line A (F below Z with 14 days of context by more than two standard deviations of F): {len(better)} of 4 cities {better}; needs 3.",
+          f"- Line B (F reaches T* at a smaller budget than Z, of at most one half of the training part): {len(in_days)} of 4 cities {in_days}; needs 2.",
+          "- Line C (the fused arm at or below T* at such a budget, and below K(b) by more than 2 sigma*): " + (f"{len(method)} of 4 cities {method}; needs 2." if fused else "not run, its gate is not met.")]
     to = Path(args.to)
     to.parent.mkdir(parents=True, exist_ok=True)
     to.write_text("\n".join(L) + "\n")
@@ -464,7 +495,7 @@ def cmd_table(args, basicts: Path, device) -> int:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["timing", "context", "before", "fit", "choose", "final", "table"])
+    p.add_argument("cmd", choices=["timing", "context", "before", "zero", "fit", "choose", "final", "table"])
     p.add_argument("--arm", choices=["plain", "fused"], default="plain")
     p.add_argument("--out", nargs=2, default=[])
     p.add_argument("--target", choices=TARGETS)

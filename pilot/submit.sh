@@ -94,7 +94,7 @@
 #   STEP=source DATASETS="pems03" pilot/submit.sh fmcross -> a selector of fmroute that is learned on other cities (pilot/fmroute_cross.sbatch):
 #                                                          STEP is source, choice (one SEED per job) or final; JOB_NAME and TIME override; ROOT and DATASET are unused
 #   STEP=check pilot/submit.sh fmtune                   -> Chronos-2 fine-tuned on other cities (pilot/fmtune.sbatch, Survey/experiments/fmtune-plan.md):
-#                                                          STEP is check, choice (ARM, PAIRS, RATES) or final (ARM, TARGETS, SEEDS);
+#                                                          STEP is check, zero, choice (ARM, PAIRS, RATES) or final (ARM, TARGETS, SEEDS);
 #                                                          JOB_NAME and TIME override; needs the chronos venv; ROOT and DATASET are unused
 #   pilot/submit.sh fmbudgetsel [ROOT] DATASET          -> the neural selector of fmroute on budgets of days
 #   CITY=PEMS08 pilot/submit.sh flexstbudget [ROOT]     -> FlexST on budgets of days with the split of the plan (pilot/flexst_budget.sbatch): DAYS, SEEDS
@@ -328,7 +328,7 @@ elif [ "$mode" = fmcross ]; then
 elif [ "$mode" = fmtune ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: ~/basicts-venv or the chronos venv is missing"; exit 1; fi
   if [ ! -s results/fmroute/compare/LONG_INPUT.json ]; then echo "refusing: results/fmroute/compare/LONG_INPUT.json is missing (python -m pilot.fmroute_long table)"; exit 1; fi
-  mkdir -p results/fmtune/crosscity_in2016_out12
+  mkdir -p results/fmtune/crosscity_out12
 elif [ "$mode" = fmflow ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: ~/basicts-venv or the chronos venv is missing"; exit 1; fi
   if [ ! -d "$NAS_ROOT/BasicTS/datasets" ]; then echo "refusing: the BasicTS tree is missing"; exit 1; fi
