@@ -241,7 +241,7 @@ def metrics(folder):
 
 
 def repeat(opt):
-    worst = (0., None)
+    worst = (-1., None)
     for period in opt.periods:
         for s in SEEDS:
             root = REPO / 'results' / 'evost' / period.replace(':', '_')
