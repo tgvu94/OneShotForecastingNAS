@@ -111,6 +111,25 @@ def load(period, portion, stride):
     return index, truth, ours, runs
 
 
+def established(period, portion, stride):
+    d, y = period.split(':')
+    f = REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, stride)) / 'weekold.npy'
+    if not f.exists():
+        return None
+    p, level = ('val', 'test').index(portion), {'same': [], 'konly': []}
+    for s in SEEDS:
+        z = np.load(REPO / 'results' / 'evost' / ('%s_%s' % (d, y)) / ('%s_s%d' % (STUDY, s)) / 'forecasts.npz')
+        assert int(z['stride']) == stride
+        truth, names = targets(period, portion, z['index'], 'old')[1], [str(a) for a in z['arms_old']]
+        for a in level:
+            level[a].append(mae(sums(z['old'][names.index(a)][p].astype(np.float64), truth)))
+    ours = np.load(f).astype(np.float64)
+    assert ours.shape == truth.shape, f
+    ours, same = mae(sums(ours, truth)), level['same']
+    return dict(sensors=int(truth.shape[1]), same_mae=statistics.mean(same), weekold=ours / statistics.mean(same), konly=statistics.mean(level['konly']) / statistics.mean(same),
+                difference=interval([(k - ours) / v for k, v in zip(level['konly'], same)]))
+
+
 def fmt(v, digits=3):
     return '-' if v is None else '%.*f' % (digits, v)
 
@@ -185,7 +204,7 @@ def table(opt):
             lines += ['', '**Choice at %s:** `%s`. %s.' % (label, chosen, ', '.join('`%s` %s' % (a, fmt(v, 4)) for a, v in score.items()))]
     if opt.single:
         show = lambda r: '%s (%s)' % (fmt(r['mean']), fmt(r['lower']))
-        lines += ['', '## Lines', '', 'Each cell: the mean difference (lower end of the one-sided 95 % interval). M = `%s`, at zero history `%s`.' % (opt.single, opt.zero), '',
+        lines += ['', '## Lines', '', 'Each cell: the mean difference (lower end of the one-sided 95 %% interval). M = `%s`, at zero history `%s`.' % (opt.single, opt.zero), '',
                   '| Line | %s | Result |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
         verdict = {}
         for k, text in (('A', 'A: R(256) - M(64), pairs are the seeds'), ('B', 'B: `retr` - M(64), pairs are the days')):
@@ -198,11 +217,17 @@ def table(opt):
             lines.append('| C: M(64) + cal, `pinit` at 1,024 | %s | %s |' % (' | '.join('%s, %s' % (fmt(result['periods'][p]['C']['ours']), fmt(result['periods'][p]['C']['theirs'])) for p in P),
                                                                            '%s, %d of %d' % ('pass' if sum(ok) >= 3 else 'FAIL', sum(ok), len(P))))
         result['verdict'] = verdict
+        old = result['established'] = {p: established(p, opt.portion, opt.stride) for p in P}
         lines += ['', '## Reported, no line', '', 'Their error minus the error of M. Positive: M is better.', '', '| Against | %s |' % ' | '.join(P), '|---|' + '---|' * len(P)]
         lines.append('| R(256), pairs are the days: mean (lower end), days won | %s |' % ' | '.join('%s, %d of %d' % (
             show(result['periods'][p]['A_days']), sum(v > 0 for v in result['periods'][p]['A_days']['each']), len(result['periods'][p]['A_days']['each'])) for p in P))
         for k in result['periods'][P[0]]['reported']:
             lines.append('| %s | %s |' % (k, ' | '.join(show(result['periods'][p]['reported'][k]) for p in P)))
+        if None not in old.values():
+            lines += ['', '## The established sensors', '', 'Ratio to `same` at the established sensors. The last row is the error of `konly` minus the error of `weekold`, and the pairs are the seeds.', '',
+                      '| Arm | %s |' % ' | '.join('%s (%d)' % (p, old[p]['sensors']) for p in P), '|---|' + '---|' * len(P)]
+            lines += ['| `%s` | %s |' % (a, ' | '.join(fmt(old[p][a]) for p in P)) for a in ('weekold', 'konly')]
+            lines.append('| `konly` - `weekold` | %s |' % ' | '.join(show(old[p]['difference']) for p in P))
     out = REPO / 'results' / 'fmcontext' / 'compare'
     out.mkdir(parents=True, exist_ok=True)
     name = opt.portion + ('_lines' if opt.single else '')
