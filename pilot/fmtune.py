@@ -36,7 +36,7 @@ GROUP, GROUPS, NEW_LR = 128, 2, 1e-3
 FIT_DAYS, ZERO_DAYS = (7, 14), (7, 14, 28)
 RATES, STEPS, MARKS = (1e-6, 1e-5, 1e-4), 2000, (500, 1000, 2000)
 FUSED_DAYS = {"pems04": (7, 14, 21), "pems08": (7, 14, 21), "metrla": (7, 14, 30), "pemsbay": (14, 30, 45)}
-TEST_STRIDE = {"pems04": 6, "pems08": 6, "metrla": 12, "pemsbay": 12}
+TEST_STRIDE = {"pems04": 6, "pems08": 6, "metrla": 12, "pemsbay": 6}
 HALF = {"pems04": 14, "pems08": 14, "metrla": 30, "pemsbay": 45}
 GATE = {"plain": 0.99, "fused": 0.995}
 SPAN, POWER = 288, 8
@@ -438,7 +438,7 @@ def first_day(cells: dict, side: str, t: float):
 def cmd_table(args, basicts: Path, device) -> int:
     fused = (ROOT / "choice_fused.json").exists() and json.loads((ROOT / "choice_fused.json").read_text())["gate"]
     L = ["# fmtune: Chronos-2 fine-tuned on other cities", "",
-         "Masked MAE, mean of the 12 steps, on every 6th (flow) or 12th (speed) common test window, mean ± the standard deviation (ddof = 1) over 3 seeds.",
+         "Masked MAE, mean of the 12 steps, on every 6th common test window (METR-LA: every 12th), mean ± the standard deviation (ddof = 1) over 3 seeds.",
          "T*: STID on the full training part.  Z: Chronos-2, zero-shot.  F: Chronos-2 fine-tuned on five other cities.  A budget of b days holds the context:",
          "Z reads the largest of 7, 14 and 28 days that b holds, F and the fused arm the largest of 7 and 14.  Recent: the blend with STID on b days at 12 and",
          "at 288 input steps, weights from recent errors.  K(b): the lowest of Z and F alone and of their four blends.", ""]
