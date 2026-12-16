@@ -46,9 +46,11 @@ class Period:
         known = np.asarray(z['known/y%d' % (self.year - 5)], bool)
         self.K, self.U = np.flatnonzero(known), np.flatnonzero(~known)
         s = np.load(folder / 'static' / ('%s_%d.npz' % (self.district.upper(), self.year)))
-        assert s['found'].all() and np.isfinite(s['lat']).all() and np.isfinite(s['lon']).all()
-        xy = np.stack([s['lon'] * np.cos(np.deg2rad(s['lat'].mean())), s['lat']], 1)
-        far = ((xy[self.U][:, None] - xy[self.K][None]) ** 2).sum(2)
+        assert s['found'].all()
+        xy = np.stack([s['lon'] * np.cos(np.deg2rad(np.nanmean(s['lat']))), s['lat']], 1)
+        new, old = xy[self.U], xy[self.K]
+        new = np.where(np.isfinite(new).all(1, keepdims=True), new, np.nanmean(old, 0))          # a new sensor with no position: the mean position
+        far = np.nan_to_num(((new[:, None] - old[None]) ** 2).sum(2), nan=np.inf)                # an established sensor with no position is last
         self.by_distance = torch.as_tensor(np.argsort(far, 1, kind='stable')[:, :LOCAL], device=device)
         self._database = None
 
