@@ -96,6 +96,9 @@
 #   STEP=check pilot/submit.sh fmtune                   -> Chronos-2 fine-tuned on other cities (pilot/fmtune.sbatch, Survey/experiments/fmtune-plan.md):
 #                                                          STEP is check, zero, choice (ARM, PAIRS, RATES) or final (ARM, TARGETS, SEEDS);
 #                                                          JOB_NAME and TIME override; needs the chronos venv; ROOT and DATASET are unused
+#   STEP=check pilot/submit.sh fmshort                  -> a new city with less than one week of data (pilot/fmshort.sbatch, Survey/experiments/fmshort-plan.md):
+#                                                          STEP is check, zero (PARTS), choice (ARM, PAIRS, RATES) or final (ARM, TARGETS, SEEDS);
+#                                                          JOB_NAME and TIME override; needs ~/chronos3-venv; ROOT and DATASET are unused
 #   pilot/submit.sh fmbudgetsel [ROOT] DATASET          -> the neural selector of fmroute on budgets of days
 #   CITY=PEMS08 pilot/submit.sh flexstbudget [ROOT]     -> FlexST on budgets of days with the split of the plan (pilot/flexst_budget.sbatch): DAYS, SEEDS
 #   pilot/submit.sh flexst [ROOT]                       -> FlexST with its released code (pilot/flexst.sbatch): MODE, TRAIN, TEST, EPOCHS, KEEP
@@ -237,6 +240,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS and SEEDS: ALL carries them
   fmcross) name=${JOB_NAME:-fc_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmroute_cross_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmroute_cross.sbatch ;;   # DATASETS, DAYS, SEEDS and SEED: ALL carries them
   fmtune)  name=${JOB_NAME:-ft_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmtune_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmtune.sbatch ;;   # ARM, PAIRS, RATES, TARGETS and SEEDS: ALL carries them
+  fmshort) name=${JOB_NAME:-fh_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmshort_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmshort.sbatch ;;   # PARTS, ARM, PAIRS, RATES, TARGETS and SEEDS: ALL carries them
   fmbudgetsel) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget_neural.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLDS, FORMS and SEEDS: ALL carries them
   stdmae)  [ "$ROOT" = results/stzero/pems04_h12 ] && ROOT=results/inputlength
@@ -255,7 +259,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,CITY=$DATASET" ;;   # STEP, ARM, SEED, BRACKETS, SECONDS_CAP, PRIOR, RUNS, SEEDS, STOP_AFTER: ALL carries them
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (fmshort | fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -329,6 +333,10 @@ elif [ "$mode" = fmtune ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: ~/basicts-venv or the chronos venv is missing"; exit 1; fi
   if [ ! -s results/fmroute/compare/LONG_INPUT.json ]; then echo "refusing: results/fmroute/compare/LONG_INPUT.json is missing (python -m pilot.fmroute_long table)"; exit 1; fi
   mkdir -p results/fmtune/crosscity_out12
+elif [ "$mode" = fmshort ]; then
+  if [ ! -x "${CHRONOS3_VENV:-$HOME/chronos3-venv}/bin/python" ]; then echo "refusing: the venv with chronos-forecasting 3 is missing (CHRONOS3_VENV)"; exit 1; fi
+  if [ ! -d results/fmtune/crosscity_out12/final ]; then echo "refusing: results/fmtune/crosscity_out12 is missing, this root reads its models and forecasts"; exit 1; fi
+  mkdir -p results/fmshort/crosscity_out12
 elif [ "$mode" = fmflow ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: ~/basicts-venv or the chronos venv is missing"; exit 1; fi
   if [ ! -d "$NAS_ROOT/BasicTS/datasets" ]; then echo "refusing: the BasicTS tree is missing"; exit 1; fi
