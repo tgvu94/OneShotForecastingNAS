@@ -12,6 +12,7 @@ h = 0), or `week` (the real record, new sensors), or `weekold` (the real record,
   near_group, local_group  the same, and the 5 donors are further variates of the item
   group                    own rows, with the donors of `near` as further variates
   retr                     RAEF (arXiv 2608.14054): the nearest 16 of 10,000 training windows, written before the own rows
+  raefcode                 as retr, with the score and the order of the released code of RAEF
 Writes results/fmcontext/<district>_<year>/<portion>_s<stride>/<cell>.npy [windows, sensors, 12] and <cell>.json.  A finished
 cell is skipped.
 """
@@ -109,8 +110,8 @@ def contexts(P, portion, i, cell, rng):
     if arm == 'short':
         return own.T[:, None]
     blind = torch.isfinite(own).sum(0) < 3
-    if arm == 'retr':
-        return retrieved(P, own, blind)
+    if arm in ('retr', 'raefcode'):
+        return retrieved(P, own, blind, released=arm == 'raefcode')
     week = P.series[e - CONTEXT:e][:, P.K]
     usable = torch.isfinite(week).double().mean(0) >= .9
     scale, error = scaled_error(own, week[-c:], usable)
@@ -140,7 +141,7 @@ def contexts(P, portion, i, cell, rng):
     return torch.cat([item, record], 1) if arm.endswith('group') else item
 
 
-def retrieved(P, own, blind):
+def retrieved(P, own, blind, released=False):
     c = len(own)
     base = P.database(c + STEPS)
     x = own.T
@@ -150,11 +151,16 @@ def retrieved(P, own, blind):
     var = ((zero(x) - mean[:, None]) ** 2 * m).sum(1) / count
     b = base[:, :c]
     square = (zero(x) ** 2).sum(1)[:, None] - 2 * zero(x) @ b.T + m @ (b ** 2).T
-    score, pick = (square / (var.clamp_min(1e-6) * count)[:, None]).topk(NEAREST, dim=1, largest=False)
+    if released:                                    # src/raef/model/raef.py: unbiased variance, length of context and future
+        scale = var.clamp_min(1e-6) * count / (count - 1).clamp_min(1) * (count + STEPS)
+    else:
+        scale = var.clamp_min(1e-6) * count
+    score, pick = (square / scale[:, None]).topk(NEAREST, dim=1, largest=False)
     out = []
     for s in range(len(x)):
-        found, near = base[pick[s]], score[s] <= THRESHOLD
-        parts = [] if bool(blind[s]) else ([found[~near].mean(0)] if bool((~near).any()) else []) + [found[near].reshape(-1)]
+        found, near = base[pick[s]], score[s] < THRESHOLD if released else score[s] <= THRESHOLD
+        chosen = found[near].flip(0) if released else found[near]     # the released code puts the nearest window next to the query
+        parts = [] if bool(blind[s]) else ([found[~near].mean(0)] if bool((~near).any()) else []) + [chosen.reshape(-1)]
         row = torch.cat(parts + [x[s]])
         out.append(torch.cat([row.new_full((CONTEXT - len(row),), float('nan')), row]))
     return torch.stack(out)[:, None]
@@ -219,7 +225,7 @@ def run(opt, device):
 
 def check(opt, device):
     P = Period(opt.period, device)
-    cells = ['h%d_%s' % (h, a) for h in (0, 64, 256) for a in ('short', 'rand', 'near', 'local', 'fit', 'near_group', 'local_group')] + ['h64_group', 'h64_retr', 'week', 'weekold']
+    cells = ['h%d_%s' % (h, a) for h in (0, 64, 256) for a in ('short', 'rand', 'near', 'local', 'fit', 'near_group', 'local_group')] + ['h64_group', 'h64_retr', 'h64_raefcode', 'week', 'weekold']
     clean = P.series.clone()
     for portion in ('val', 'test'):
         for i in (0, 700, P.windows[portion] - 1):

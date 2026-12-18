@@ -180,6 +180,9 @@ def table(opt):
             rows['A'] = dict(seeds(best[256], M), against=best[256])
             rows['A_days'] = days(best[256], M)
             rows['B'] = days('h64_retr', M)
+            if 'h64_raefcode' in O:
+                rows['B_code'] = days('h64_raefcode', M)
+                rows['raefcode_retr'] = days('h64_raefcode', 'h64_retr')
             if cal in O:
                 rows['C'] = dict(ours=ratio[cal], theirs=ratio['c1024_pinit'], difference=seeds('c1024_pinit', cal))
             rows['reported'] = {k: v for k, v in dict(
@@ -207,7 +210,8 @@ def table(opt):
         lines += ['', '## Lines', '', 'Each cell: the mean difference (lower end of the one-sided 95 %% interval). M = `%s`, at zero history `%s`.' % (opt.single, opt.zero), '',
                   '| Line | %s | Result |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
         verdict = {}
-        for k, text in (('A', 'A: R(256) - M(64), pairs are the seeds'), ('B', 'B: `retr` - M(64), pairs are the days')):
+        named = (('A', 'A: R(256) - M(64), pairs are the seeds'), ('B', 'B: `retr` - M(64), pairs are the days'), ('B_code', 'B-code: `raefcode` - M(64), pairs are the days'))
+        for k, text in (v for v in named if all(v[0] in result['periods'][p] for p in P)):
             ok = [result['periods'][p][k]['mean'] > 0 and result['periods'][p][k]['lower'] > 0 for p in P]
             verdict[k] = sum(ok)
             lines.append('| %s | %s | %s |' % (text, ' | '.join(show(result['periods'][p][k]) for p in P), '%s, %d of %d' % ('pass' if sum(ok) >= 3 else 'FAIL', sum(ok), len(P))))
@@ -221,6 +225,8 @@ def table(opt):
         lines += ['', '## Reported, no line', '', 'Their error minus the error of M. Positive: M is better.', '', '| Against | %s |' % ' | '.join(P), '|---|' + '---|' * len(P)]
         lines.append('| R(256), pairs are the days: mean (lower end), days won | %s |' % ' | '.join('%s, %d of %d' % (
             show(result['periods'][p]['A_days']), sum(v > 0 for v in result['periods'][p]['A_days']['each']), len(result['periods'][p]['A_days']['each'])) for p in P))
+        if all('raefcode_retr' in result['periods'][p] for p in P):
+            lines.append('| `raefcode` - `retr` (positive: `retr` is better) | %s |' % ' | '.join(show(result['periods'][p]['raefcode_retr']) for p in P))
         for k in result['periods'][P[0]]['reported']:
             lines.append('| %s | %s |' % (k, ' | '.join(show(result['periods'][p]['reported'][k]) for p in P)))
         if None not in old.values():
