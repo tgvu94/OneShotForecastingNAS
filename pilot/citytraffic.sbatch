@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# One run of the release of the city-traffic benchmark with its paper preset (Survey/experiments/citytraffic-plan.md).
+# Tree: $NAS_ROOT/urban-traffic-benchmark (commit d57ce29) and the venv ~/citytraffic-venv (pilot/citytraffic_setup.sh).
+# ARM S is SVR-GNN; ARM R is the same preset with --model_class ResNet (no neighbour aggregation).  TARGET is m_speed, m_volume,
+# l_speed or l_volume.  SEED (default 1), BUDGET (hours of the wall-clock budget of the release, default 12), CKPT (steps between
+# two saves of the state, default 1000).  The run folder is $ROOT/${ARM}_s$SEED.
+# --nirvana with LOCAL=1 makes the release save its state to the run folder and load it at the next start, so a run of 12 hours
+# continues in a second job; the time between the last save and the end of a job is lost and is not charged to the budget.
+# Every line of the release is printed with the epoch seconds before it.  The end line gives the peak GPU memory from nvidia-smi.
+source "$SLURM_SUBMIT_DIR/pilot/env.sh"
+deactivate 2>/dev/null || true
+source "${CITYTRAFFIC_VENV:-$HOME/citytraffic-venv}/bin/activate"
+export DGLBACKEND=pytorch LOCAL=1
+out="$SLURM_SUBMIT_DIR/$ROOT/${ARM:?ARM is required}_s${SEED:-1}"; mkdir -p "$out"
+if find "$out" -name result.json | grep -q .; then echo "done already: $(find "$out" -name result.json)"; exit 0; fi
+model=(); [ "$ARM" = R ] && model=(--model_class ResNet)
+cd "$NAS_ROOT/urban-traffic-benchmark"
+echo "start $(date -Is) host $(hostname) release $(git rev-parse --short HEAD) arm $ARM target ${TARGET:?TARGET is required} budget ${BUDGET:-12} ckpt ${CKPT:-1000} out $out"
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+mem=$(mktemp); ( while true; do nvidia-smi --query-gpu=memory.used,utilization.gpu --format=csv,noheader,nounits >> "$mem" 2>/dev/null; sleep 30; done ) & poll=$!
+python -u run_single_experiment.py --name run --config configs/paper.json --preset SVR-GNN --dataset "city_traffic_$TARGET" \
+  --device cuda:0 --num_runs 1 --seed "${SEED:-1}" --save_dir "$out" --nirvana --checkpoint_steps_interval "${CKPT:-1000}" \
+  --time_budget_hours "${BUDGET:-12}" "${model[@]}" 2>&1 | while IFS= read -r l; do printf '%s %s\n' "$(date +%s)" "$l"; done
+rc=${PIPESTATUS[0]}
+kill $poll 2>/dev/null
+echo "end $(date -Is) rc $rc peak_gpu_mib $(cut -d, -f1 "$mem" | sort -n | tail -1) mean_gpu_use $(awk -F, '{s+=$2;n++} END{if(n) printf "%.0f", s/n}' "$mem")"
+find "$out" -name result.json -exec cat {} \;

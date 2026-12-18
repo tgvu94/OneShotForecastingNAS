@@ -108,6 +108,8 @@
 #   pilot/submit.sh largestid [ROOT] DATASET            -> one full training of STID under BasicTS at a LargeST network, with its cost
 #                                                          (pilot/sensorsample_stid.sbatch): one job named ls_<DATASET> (JOB_NAME overrides),
 #                                                          8 h (TIME overrides); SEEDS and NAME select the runs; ROOT is unused
+#   ARM=S TARGET=m_speed pilot/submit.sh citytraffic results/citytraffic/m_speed -> one run of the release of the city-traffic benchmark
+#                                                          (pilot/citytraffic.sbatch, Survey/experiments/citytraffic-plan.md); NARVAL_GPU=a100 MEM=...
 #   pilot/submit.sh largecost [ROOT]                    -> cost projection of models at LargeST CA from a few epochs, in the tree of the
 #                                                          FaST release (pilot/largecost_probe.sbatch): one job named lc_probe (JOB_NAME
 #                                                          overrides), 8 h (TIME overrides); RUNS and EPOCHS select the runs; ROOT is unused
@@ -251,6 +253,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # DATASETS, LENGTHS and SEEDS are space lists: ALL carries them
   largestid) name=${JOB_NAME:-ls_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/sensorsample_stid_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/sensorsample_stid.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # SEEDS is a space list: ALL carries it
+  citytraffic) name=${JOB_NAME:-ct_${ARM:?ARM is required}_${TARGET:-m_speed}}; extra=(--time=${TIME:-08:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/citytraffic_${JOB_NAME:-${ARM}_${TARGET:-m_speed}}_%j.log"); script=pilot/citytraffic.sbatch ;;   # ARM, TARGET, SEED, BUDGET and CKPT: ALL carries them
   largecost) name=${JOB_NAME:-lc_probe}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/largecost_${JOB_NAME:-probe}_%j.log"); script=pilot/largecost_probe.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # RUNS is a space list: ALL carries it
   patchstg) name=${JOB_NAME:-lc_patchstg}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/largecost_${JOB_NAME:-patchstg}_%j.log"); script=pilot/largecost_patchstg.sbatch
@@ -259,7 +262,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,CITY=$DATASET" ;;   # STEP, ARM, SEED, BRACKETS, SECONDS_CAP, PRIOR, RUNS, SEEDS, STOP_AFTER: ALL carries them
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (fmshort | fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (citytraffic | fmshort | fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -290,6 +293,10 @@ elif [ "$mode" = seriesgroup ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
   if [ ! -s "$ROOT/data/groups.npz" ]; then echo "refusing: $ROOT/data/groups.npz missing (python -m pilot.seriesgroup groups)"; exit 1; fi
+elif [ "$mode" = citytraffic ]; then
+  if [ ! -s "$NAS_ROOT/urban-traffic-benchmark/run_single_experiment.py" ] || [ ! -x "${CITYTRAFFIC_VENV:-$HOME/citytraffic-venv}/bin/python" ]; then echo "refusing: the release or its venv is missing (pilot/citytraffic_setup.sh)"; exit 1; fi
+  if [ ! -e "$NAS_ROOT/urban-traffic-benchmark/data/city_traffic_${TARGET:-m_speed}.npz" ]; then echo "refusing: data/city_traffic_${TARGET:-m_speed}.npz is missing (pilot/citytraffic_setup.sh)"; exit 1; fi
+  mkdir -p "$ROOT"
 elif [ "$mode" = distilts ]; then
   if [ ! -s "$NAS_ROOT/DistilTS/run.py" ] || [ ! -s "$NAS_ROOT/TimeMoE-50M/config.json" ] || [ ! -x "${DISTILTS_VENV:-$HOME/distilts-venv}/bin/python" ]; then echo "refusing: the upstream tree, the teacher weights or the venv is missing (pilot/distilts_setup.sh)"; exit 1; fi
 elif [ "$mode" = fmteacher ]; then
