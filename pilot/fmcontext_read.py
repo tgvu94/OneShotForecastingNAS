@@ -2,6 +2,7 @@
 
   python -m pilot.fmcontext_read table  --portion val            every cell, and the choice of the method M
   python -m pilot.fmcontext_read table  --portion test --single fit --zero local     the lines A, B and C
+  python -m pilot.fmcontext_read second --portion test           the lines A2, B2, G2 and G2-16 with TiRex-2-g
   python -m pilot.fmcontext_read repeat                          K1: the runs against the stored study newsensor_guard
   python -m pilot.fmcontext_read whole --run DIR --bundle B.npz  K2: a run with every window written against its metrics file
 
@@ -92,9 +93,9 @@ def calibrate(period, stride, cell):
     return stream([best], len(x))[n_val:, 0].numpy(), best
 
 
-def load(period, portion, stride):
+def load(period, portion, stride, model=None):
     d, y = period.split(':')
-    folder = REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, stride))
+    folder = REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, stride) + ('_' + model if model else ''))
     ours, runs = {}, []
     index = None
     for s in SEEDS:
@@ -251,6 +252,87 @@ def table(opt):
     print('\n'.join(lines))
 
 
+def second(opt):
+    M, M16 = 'h64_fit', 'h16_fit'
+    lines = ['# The borrowed context at new sensors with %s: %s portion' % (opt.model, dict(val='validation', test='test')[opt.portion]), '',
+             'Measure: the MAE over steps 1 to 12 at the new sensors as a ratio to the calibrated checkpoint of the target year (`same`), on one window of %d. '
+             'An arm of EvoST is the ratio of the means over five seeds. An arm of %s or of Chronos-2 has no seed. M2 = `fit` with %s; '
+             '`chronos2 <cell>` is the cell with Chronos-2.' % (opt.stride, opt.model, opt.model), '']
+    result = dict(model=opt.model, portion=opt.portion, stride=opt.stride, periods={})
+    for period in opt.periods:
+        index, truth, ours, runs = load(period, opt.portion, opt.stride, opt.model)
+        first = load(period, opt.portion, opt.stride)[2]
+        day = np.minimum(index // DAY, index.max() // DAY - 1)
+        E = {a: [sums(r[a], truth) for r in runs] for a in runs[0]}
+        O = {a: sums(f, truth) for a, f in ours.items()}
+        O.update({'chronos2 ' + a: sums(first[a], truth) for a in (M, M16) if a in first})
+        same = [mae(s) for s in E['same']]
+        base = statistics.mean(same)
+        everything = {a: statistics.mean(mae(s) for s in v) / base for a, v in E.items()}
+        best = min((a for a in everything if a.startswith('c256_') and a.split('_')[1] in RULES), key=everything.get)
+        ratio = {a: mae(s) / base for a, s in O.items()}
+        ratio.update({a: everything[a] for a in (best, 'same')})
+        rows = result['periods'].setdefault(period, {})
+        rows.update(same_mae=base, ratio=ratio, best256=best, windows=len(index), new_sensors=int(truth.shape[1]))
+
+        def seeds(theirs, mine):
+            return interval([mae(E[theirs][k]) / same[k] - mae(O[mine]) / same[k] for k in range(len(runs))])
+
+        def days(theirs, mine):
+            out = []
+            for v in np.unique(day):
+                at = day == v
+                level = statistics.mean(mae(s, at) for s in E['same'])
+                value = lambda a: statistics.mean(mae(s, at) for s in E[a]) if a in E else mae(O[a], at)
+                out.append((value(theirs) - value(mine)) / level)
+            return interval(out)
+
+        if M in O:
+            rows['A2'] = dict(seeds(best, M), against=best)
+            rows['A2_days'] = days(best, M)
+        for key, theirs, mine in (('B2', 'h64_raefcode', M), ('G2', 'h64_cgridge', M), ('G2_16', 'h16_cgridge', M16)):
+            if theirs in O and mine in O:
+                rows[key] = days(theirs, mine)
+        rows['reported'] = {label: days(theirs, mine) for label, theirs, mine in (
+            ('`short` - M2(64)', 'h64_short', M), ('`rand` - M2(64)', 'h64_rand', M), ('`week` - M2(64)', 'week', M),
+            ('Chronos-2 M(64) - M2(64)', 'chronos2 ' + M, M), ('Chronos-2 M(16) - M2(16)', 'chronos2 ' + M16, M16)) if theirs in O and mine in O}
+    P = list(result['periods'])
+    late = [p for p in P if p.endswith(':2025')]
+    arms = sorted({a for p in P for a in result['periods'][p]['ratio']}, key=lambda a: (a.startswith(('c256_', 'same')), a))
+    lines += ['| Arm | %s | Mean |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
+    for a in arms:
+        v = [result['periods'][p]['ratio'].get(a) for p in P]
+        lines.append('| `%s` | %s | %s |' % (a, ' | '.join(fmt(x) for x in v), fmt(statistics.mean(v)) if None not in v else '-'))
+    lines.append('| R(256), the best rule at 256 windows | %s | |' % ' | '.join('`%s`' % result['periods'][p]['best256'] for p in P))
+    lines.append('| MAE of `same` | %s | |' % ' | '.join(fmt(result['periods'][p]['same_mae']) for p in P))
+    show = lambda r: '%s (%s)' % (fmt(r['mean']), fmt(r['lower']))
+    lines += ['', '## Lines', '', 'Each cell: the mean difference (lower end of the one-sided 95 % interval). A line passes at 3 of 4 periods with both 2025 periods among them.', '',
+              '| Line | %s | Result |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
+    verdict = {}
+    named = (('A2', 'A2: R(256) - M2(64), pairs are the seeds'), ('B2', 'B2: `raefcode` - M2(64), pairs are the days'),
+             ('G2', 'G2: `cgridge` - M2(64), pairs are the days'), ('G2_16', 'G2-16: `cgridge` - M2(16), pairs are the days'))
+    for k, text in (v for v in named if all(v[0] in result['periods'][p] for p in P)):
+        ok = {p: result['periods'][p][k]['mean'] > 0 and result['periods'][p][k]['lower'] > 0 for p in P}
+        passed = sum(ok.values()) >= 3 and all(ok[p] for p in late)
+        verdict[k] = dict(periods=sum(ok.values()), late=all(ok[p] for p in late), passed=passed)
+        lines.append('| %s | %s | %s, %d of %d%s |' % (text, ' | '.join(show(result['periods'][p][k]) for p in P), 'pass' if passed else 'FAIL', sum(ok.values()), len(P),
+                                                       '' if verdict[k]['late'] else ', not at both 2025 periods'))
+    result['verdict'] = verdict
+    lines += ['', '## Reported, no line', '', 'Their error minus the error of M2. Positive: M2 is better.', '', '| Against | %s |' % ' | '.join(P), '|---|' + '---|' * len(P)]
+    if all('A2_days' in result['periods'][p] for p in P):
+        lines.append('| R(256), pairs are the days: mean (lower end), days won | %s |' % ' | '.join('%s, %d of %d' % (
+            show(result['periods'][p]['A2_days']), sum(v > 0 for v in result['periods'][p]['A2_days']['each']), len(result['periods'][p]['A2_days']['each'])) for p in P))
+    for k in result['periods'][P[0]]['reported']:
+        if all(k in result['periods'][p]['reported'] for p in P):
+            lines.append('| %s | %s |' % (k, ' | '.join(show(result['periods'][p]['reported'][k]) for p in P)))
+    out = REPO / 'results' / 'fmcontext' / 'compare'
+    out.mkdir(parents=True, exist_ok=True)
+    name = '%s_%s' % (opt.model, opt.portion + ('_lines' if opt.portion == 'test' else ''))
+    (out / (name + '.md')).write_text('\n'.join(lines) + '\n')
+    (out / (name + '.json')).write_text(json.dumps(result, indent=1, default=float) + '\n')
+    print('\n'.join(lines))
+
+
 def metrics(folder):
     return {(r['portion'], r['cohort'], r['arm']): (r['calibrated']['H12_MAE'], r['calibrated']['valid_targets']) for r in map(json.loads, (folder / 'e3_metrics.jsonl').read_text().splitlines())}
 
@@ -294,6 +376,11 @@ def main():
     p.add_argument('--stride', type=int, default=8)
     p.add_argument('--calibrated', type=int, default=4, help='the stride of the forecasts that the calibrator reads; 0 leaves line C out')
     p.add_argument('--periods', nargs='+', default=PERIODS)
+    p = sub.add_parser('second')
+    p.add_argument('--portion', choices=('val', 'test'), required=True)
+    p.add_argument('--model', default='tirex2g')
+    p.add_argument('--stride', type=int, default=8)
+    p.add_argument('--periods', nargs='+', default=PERIODS)
     p = sub.add_parser('repeat')
     p.add_argument('--periods', nargs='+', default=PERIODS)
     p = sub.add_parser('whole')
@@ -301,7 +388,7 @@ def main():
     p.add_argument('--bundle', required=True)
     opt = ap.parse_args()
     with torch.no_grad():
-        dict(table=table, repeat=repeat, whole=whole)[opt.mode](opt)
+        dict(table=table, second=second, repeat=repeat, whole=whole)[opt.mode](opt)
 
 
 if __name__ == '__main__':

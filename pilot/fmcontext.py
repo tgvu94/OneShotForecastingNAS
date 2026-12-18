@@ -1,8 +1,9 @@
 """Chronos-2 at the sensors that were added to a network, with the missing part of the context borrowed from established
-sensors (Survey/experiments/fmcontext-plan.md).  Zero-shot: nothing is trained.  Runs in the chronos venv.
+sensors (Survey/experiments/fmcontext-plan.md).  Zero-shot: nothing is trained.  Runs in the venv of the model (pilot/fmcontext.sbatch).
 
   python -m pilot.fmcontext run --period pems06:2020 --portion val --cells h64_near h64_short week
   python -m pilot.fmcontext check --period pems06:2020 [--stored out.npz]
+  python -m pilot.fmcontext run --model tirex2g ...   TiRex-2-g (arXiv 2607.01204) in place of Chronos-2, the univariate cells only
 
 A cell is h<h>_<arm>, with h the history in windows (the arm reads the last h + 35 rows of the new sensor, or 12 rows at
 h = 0), or `week` (the real record, new sensors), or `weekold` (the real record, established sensors).  Arms:
@@ -16,8 +17,8 @@ h = 0), or `week` (the real record, new sensors), or `weekold` (the real record,
   cguard, cgridge          the 100 candidates of `fit` rebuild the rows before the own rows by the conditional expectation of
                            ContextGuard (github.com/XingjianZhang-dev/contextguard), with no gate: its pooled pairwise moments
                            and ridge 1e-3, or its ridge estimator on the complete rows
-Writes results/fmcontext/<district>_<year>/<portion>_s<stride>/<cell>.npy [windows, sensors, 12] and <cell>.json.  A finished
-cell is skipped.
+Writes results/fmcontext/<district>_<year>/<portion>_s<stride>[_<model>]/<cell>.npy [windows, sensors, 12] and <cell>.json, with
+no suffix for Chronos-2.  A finished cell is skipped.
 """
 import argparse
 import json
@@ -34,6 +35,7 @@ CONTEXT, STEPS, DONORS, LOCAL, CANDIDATES = 2016, 12, 5, 50, 100
 DATABASE, NEAREST, THRESHOLD = 10000, 16, 1.0
 RIDGE, GRID, COMPLETE, CHUNK, SOLVES = 1e-3, (1e-4, 1e-3, 1e-2, 3e-2, 1e-1, 3e-1, 1., 3., 10.), 5, 128, 8192
 BUNDLES = 'stae_s59to63'
+MODELS = {'chronos2': 'amazon/chronos-2', 'tirex2g': 'NX-AI/TiRex-2-gifteval-zs'}
 
 
 class Period:
@@ -278,14 +280,29 @@ def retrieved(P, own, blind, released=False):
     return torch.stack(out)[:, None]
 
 
-def pipeline(device):
+def pipeline(model, device):
+    if model == 'tirex2g':
+        from tirex2 import load_model
+        return load_model(MODELS[model], device=device)
     from chronos import Chronos2Pipeline
-    return Chronos2Pipeline.from_pretrained('amazon/chronos-2', device_map=device)
+    return Chronos2Pipeline.from_pretrained(MODELS[model], device_map=device)
+
+
+def revision(model):
+    from huggingface_hub import snapshot_download
+    return Path(snapshot_download(MODELS[model], local_files_only=True)).name
 
 
 def predict(pipe, items, batch):
-    q, _ = pipe.predict_quantiles(items.float().cpu(), prediction_length=STEPS, quantile_levels=[.5], batch_size=batch)
-    return torch.stack([v[0, :, 0] for v in q]).float().cpu()
+    if hasattr(pipe, 'predict_quantiles'):
+        q, _ = pipe.predict_quantiles(items.float().cpu(), prediction_length=STEPS, quantile_levels=[.5], batch_size=batch)
+        return torch.stack([v[0, :, 0] for v in q]).float().cpu()
+    from tirex2 import TimeseriesType
+    assert items.shape[1] == 1, 'TiRex-2-g runs the univariate cells only'
+    series = [TimeseriesType(target=v, past_covariates=None, future_covariates=None) for v in items.float().cpu()]
+    middle = [round(float(q), 6) for q in pipe.quantiles].index(.5)
+    out = pipe.forecast(series, prediction_length=STEPS, output_type='torch', batch_size=batch)
+    return torch.stack([v[0, middle] for v in out]).float().cpu()
 
 
 def cell_forecast(P, pipe, portion, index, cell, batch):
@@ -310,22 +327,23 @@ def cell_forecast(P, pipe, portion, index, cell, batch):
 
 def run(opt, device):
     P = Period(opt.period, device)
-    folder = Path(opt.root) / ('%s_%d' % (P.district, P.year)) / ('%s_s%d' % (opt.portion, opt.stride))
+    folder = Path(opt.root) / ('%s_%d' % (P.district, P.year)) / ('%s_s%d' % (opt.portion, opt.stride) + ('' if opt.model == 'chronos2' else '_' + opt.model))
     folder.mkdir(parents=True, exist_ok=True)
     index = np.arange(0, P.windows[opt.portion], opt.stride)[:opt.limit or None]
-    pipe = None
+    pipe = rev = None
     for cell in opt.cells:
         target = folder / (cell + '.npy')
         if target.is_file():
             print('skip', folder.name, cell, flush=True)
             continue
-        pipe = pipe or pipeline(opt.device)
+        if pipe is None:
+            pipe, rev = pipeline(opt.model, opt.device), revision(opt.model)
         if device.type == 'cuda':
             torch.cuda.reset_peak_memory_stats()
         began, P.notes = time.time(), {}
         out, bad, wait = cell_forecast(P, pipe, opt.portion, index, cell, opt.batch)
         seconds = time.time() - began
-        info = dict(period=opt.period, portion=opt.portion, cell=cell, stride=opt.stride, windows=len(index), sensors=out.shape[1], not_finite=bad,
+        info = dict(model=opt.model, revision=rev, period=opt.period, portion=opt.portion, cell=cell, stride=opt.stride, windows=len(index), sensors=out.shape[1], not_finite=bad,
                     seconds=seconds, model_seconds=wait, ms_per_sensor_window=1000 * seconds / (out.shape[0] * out.shape[1]), batch=opt.batch,
                     gpu=torch.cuda.get_device_name(0) if device.type == 'cuda' else opt.device,
                     peak_gib=torch.cuda.max_memory_allocated() / 2 ** 30 if device.type == 'cuda' else None, job=os.environ.get('SLURM_JOB_ID'),
@@ -361,7 +379,7 @@ def check(opt, device):
     if opt.stored:
         z = np.load(opt.stored)
         index = z['idx']
-        pipe = pipeline(opt.device)
+        pipe = pipeline('chronos2', opt.device)
         mine, _, seconds = cell_forecast(P, pipe, 'val', index, 'week', opt.batch)
         theirs = z['week'][:, P.U]
         rows = np.stack([P.series[P.end('val', int(i)):P.end('val', int(i)) + STEPS][:, P.U].T.cpu().numpy() for i in index])
@@ -383,6 +401,7 @@ def main():
     sub.choices['run'].add_argument('--stride', type=int, default=8)
     sub.choices['run'].add_argument('--limit', type=int, default=0, help='a bounded check only: the first windows')
     sub.choices['run'].add_argument('--root', default=str(REPO / 'results' / 'fmcontext'))
+    sub.choices['run'].add_argument('--model', choices=tuple(MODELS), default='chronos2')
     sub.choices['check'].add_argument('--stored', help='forecasts of the same model from another machine')
     sub.choices['check'].add_argument('--cells', nargs='+', help='K4 on these cells only')
     opt = ap.parse_args()
