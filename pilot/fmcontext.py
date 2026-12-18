@@ -13,6 +13,9 @@ h = 0), or `week` (the real record, new sensors), or `weekold` (the real record,
   group                    own rows, with the donors of `near` as further variates
   retr                     RAEF (arXiv 2608.14054): the nearest 16 of 10,000 training windows, written before the own rows
   raefcode                 as retr, with the score and the order of the released code of RAEF
+  cguard, cgridge          the 100 candidates of `fit` rebuild the rows before the own rows by the conditional expectation of
+                           ContextGuard (github.com/XingjianZhang-dev/contextguard), with no gate: its pooled pairwise moments
+                           and ridge 1e-3, or its ridge estimator on the complete rows
 Writes results/fmcontext/<district>_<year>/<portion>_s<stride>/<cell>.npy [windows, sensors, 12] and <cell>.json.  A finished
 cell is skipped.
 """
@@ -29,6 +32,7 @@ REPO = Path(__file__).resolve().parents[1]
 os.environ.setdefault('EVOST_UPSTREAM', str(REPO.parent / 'EvoST'))
 CONTEXT, STEPS, DONORS, LOCAL, CANDIDATES = 2016, 12, 5, 50, 100
 DATABASE, NEAREST, THRESHOLD = 10000, 16, 1.0
+RIDGE, GRID, COMPLETE, CHUNK, SOLVES = 1e-3, (1e-4, 1e-3, 1e-2, 3e-2, 1e-1, 3e-1, 1., 3., 10.), 5, 128, 8192
 BUNDLES = 'stae_s59to63'
 
 
@@ -54,6 +58,7 @@ class Period:
         far = np.nan_to_num(((new[:, None] - old[None]) ** 2).sum(2), nan=np.inf)                # an established sensor with no position is last
         self.by_distance = torch.as_tensor(np.argsort(far, 1, kind='stable')[:, :LOCAL], device=device)
         self._database = None
+        self.notes = {}
 
     def end(self, portion, i):
         return self.start[portion] + i + STEPS
@@ -115,6 +120,8 @@ def contexts(P, portion, i, cell, rng):
     week = P.series[e - CONTEXT:e][:, P.K]
     usable = torch.isfinite(week).double().mean(0) >= .9
     scale, error = scaled_error(own, week[-c:], usable)
+    if arm in ('cguard', 'cgridge'):
+        return rebuilt(P, own, week, error, blind, arm)
     base = arm.removesuffix('_group')
     if base == 'local':
         keep = torch.zeros_like(error, dtype=torch.bool).scatter_(1, P.by_distance, True)
@@ -139,6 +146,111 @@ def contexts(P, portion, i, cell, rng):
     filled = (zero(record) * weights[:, :, None]).sum(1) / seen.sum(1)
     item = torch.cat([filled[:, :-c] if arm != 'group' else torch.full_like(filled[:, :-c], float('nan')), own.T], 1)[:, None]
     return torch.cat([item, record], 1) if arm.endswith('group') else item
+
+
+def standard(x):
+    """statistics.py, _segments: each channel of [sensors, rows, channels] on its finite rows; population scale, 1 below 1e-6."""
+    f = torch.isfinite(x)
+    n = f.sum(1, keepdim=True).clamp_min(1)
+    mean = zero(x).sum(1, keepdim=True) / n
+    scale = (zero(x - mean) ** 2).sum(1, keepdim=True).div(n).sqrt()
+    scale = torch.where(scale > 1e-6, scale, torch.ones_like(scale))
+    return (x - mean) / scale, mean[:, 0], scale[:, 0]
+
+
+def pooled(z):
+    """statistics.py, pooled_moments (Eq. 1), with every row in the fit segment."""
+    f = torch.isfinite(z).double()
+    mean = zero(z).sum(1) / f.sum(1).clamp_min(1)
+    centered = zero(z - mean[:, None])
+    outer, pairs = centered.transpose(1, 2) @ centered, f.transpose(1, 2) @ f
+    cov = torch.where(pairs > 1, outer / (pairs - 1).clamp_min(1), torch.zeros_like(outer))
+    cov = (cov + cov.transpose(1, 2)) / 2
+    d = torch.diagonal(cov, dim1=1, dim2=2)
+    d.copy_(torch.where(d > 1e-6, d, torch.ones_like(d)))
+    return mean, cov + 1e-6 * torch.eye(cov.shape[1], dtype=cov.dtype, device=cov.device)
+
+
+def ridge_moments(z, rows, channel):
+    """estimators.py, ridge_estimator and as_repair_inputs: the penalty of the grid by the chronological 80/20 rule on the
+    complete rows, scored over every channel, then the moments of all complete rows with that penalty added."""
+    eye = torch.eye(z.shape[2], dtype=z.dtype, device=z.device)
+    v = torch.where(rows[:, :, None] & channel[:, None], z, torch.zeros_like(z))
+    n = rows.sum(1)
+    rank = rows.cumsum(1) - 1
+    first = (.8 * n).long()
+    inner, held = rows & (rank < first[:, None]), rows & (rank >= first[:, None])
+    k = inner.sum(1).double().clamp_min(1)
+    m = (v * inner[:, :, None]).sum(1) / k[:, None]
+    d = (v - m[:, None]) * inner[:, :, None]
+    s = d.transpose(1, 2) @ d / (k - 1).clamp_min(1)[:, None, None]
+    lam = torch.tensor(GRID, dtype=z.dtype, device=z.device)
+    theta = torch.linalg.inv(s[:, None] + lam[None, :, None, None] * eye)
+    r = ((v - m[:, None])[:, None] @ theta) / torch.diagonal(theta, dim1=2, dim2=3)[:, :, None]
+    h = held.double()
+    hk = h.sum(1).clamp_min(1)
+    hm = (v * h[:, :, None]).sum(1) / hk[:, None]
+    var = (((v - hm[:, None]) ** 2) * h[:, :, None]).sum(1) / hk[:, None]
+    err = ((r ** 2) * h[:, None, :, None]).sum(2) / hk[:, None, None]
+    score = (err / var.clamp_min(1e-12)[:, None] * channel[:, None]).sum(2) / channel.sum(1, keepdim=True)
+    chosen = lam[score.argmin(1)]
+    mean = (v * rows[:, :, None]).sum(1) / n.double().clamp_min(1)[:, None]
+    d = (v - mean[:, None]) * rows[:, :, None]
+    cov = d.transpose(1, 2) @ d / (n - 1).double().clamp_min(1)[:, None, None]
+    cov = torch.where(channel[:, :, None] & channel[:, None], cov, eye.expand_as(cov))
+    return mean, cov + (chosen - RIDGE)[:, None, None] * eye, chosen
+
+
+def expectation(z, mean, cov):
+    """repair.py, conditional_reconstruct (Eq. 2) for channel 0 at each row of z [sensors, rows, channels], from the channels
+    that are observed in that row."""
+    obs = torch.isfinite(z[:, :, 1:])
+    x = torch.where(obs, z[:, :, 1:] - mean[:, None, 1:], torch.zeros_like(z[:, :, 1:]))
+    peers, link = cov[:, 1:, 1:], cov[:, 0, 1:]
+    seen = obs.any(1)
+    system = peers * (seen[:, :, None] & seen[:, None]) + torch.diag_embed(torch.ones_like(link).masked_fill(seen, RIDGE))
+    full = (obs == seen[:, None]).all(2)
+    out = (link[:, None] @ torch.linalg.solve(system, x.transpose(1, 2)))[:, 0] + mean[:, :1]
+    at = (~full).nonzero()
+    for part in at.split(SOLVES):
+        u, r = part[:, 0], part[:, 1]
+        o = obs[u, r]
+        a = peers[u] * (o[:, :, None] & o[:, None]) + torch.diag_embed(torch.ones_like(x[u, r]).masked_fill(o, RIDGE))
+        out[u, r] = (link[u] * torch.linalg.solve(a, x[u, r])).sum(1) + mean[u, 0]
+    return out
+
+
+def rebuilt(P, own, week, error, blind, arm):
+    c = len(own)
+    value, cand = error.topk(min(CANDIDATES, error.shape[1]), dim=1, largest=False)
+    ok = torch.isfinite(value)
+    out, chosen, fallback = [], [], torch.zeros(len(P.U), dtype=torch.bool, device=P.device)
+    for part in torch.arange(len(P.U), device=P.device).split(CHUNK):
+        peers = week[:, cand[part]].permute(1, 0, 2)
+        peers = torch.where(ok[part][:, None], peers, torch.full_like(peers, float('nan')))
+        new = torch.full_like(peers[:, :, 0], float('nan'))
+        new[:, -c:] = own[:, part].T
+        z, mu, sd = standard(torch.cat([new[:, :, None], peers], 2))
+        if arm == 'cguard':
+            mean, cov = pooled(z)
+        else:
+            channel = torch.cat([torch.ones_like(ok[part][:, :1]), ok[part]], 1)
+            rows = (torch.isfinite(z[:, -c:]) | ~channel[:, None]).all(2)
+            fallback[part] = rows.sum(1) < COMPLETE
+            mean, cov, penalty = ridge_moments(z[:, -c:], rows, channel)
+            chosen.append(penalty)
+        older = expectation(z[:, :-c], mean, cov) * sd[:, :1] + mu[:, :1]
+        out.append(torch.cat([older, own[:, part].T], 1))
+    out = torch.cat(out)
+    rule = blind | fallback
+    if chosen:
+        note = P.notes.setdefault(arm, dict(fallback=0, penalty={}))
+        note['fallback'] += int((fallback & ~blind).sum())
+        for v in torch.cat(chosen)[~rule].tolist():
+            note['penalty']['%g' % v] = note['penalty'].get('%g' % v, 0) + 1
+    if rule.any():
+        out[rule, :-c] = torch.nanmean(week.T[P.by_distance[rule][:, :DONORS]], 1)[:, :-c]
+    return out[:, None]
 
 
 def retrieved(P, own, blind, released=False):
@@ -210,13 +322,14 @@ def run(opt, device):
         pipe = pipe or pipeline(opt.device)
         if device.type == 'cuda':
             torch.cuda.reset_peak_memory_stats()
-        began = time.time()
+        began, P.notes = time.time(), {}
         out, bad, wait = cell_forecast(P, pipe, opt.portion, index, cell, opt.batch)
         seconds = time.time() - began
         info = dict(period=opt.period, portion=opt.portion, cell=cell, stride=opt.stride, windows=len(index), sensors=out.shape[1], not_finite=bad,
                     seconds=seconds, model_seconds=wait, ms_per_sensor_window=1000 * seconds / (out.shape[0] * out.shape[1]), batch=opt.batch,
                     gpu=torch.cuda.get_device_name(0) if device.type == 'cuda' else opt.device,
-                    peak_gib=torch.cuda.max_memory_allocated() / 2 ** 30 if device.type == 'cuda' else None, job=os.environ.get('SLURM_JOB_ID'))
+                    peak_gib=torch.cuda.max_memory_allocated() / 2 ** 30 if device.type == 'cuda' else None, job=os.environ.get('SLURM_JOB_ID'),
+                    **P.notes.get(cell.split('_', 1)[-1], {}))
         np.save(folder / (cell + '.part.npy'), out)
         (folder / (cell + '.json')).write_text(json.dumps(info, indent=1) + '\n')
         (folder / (cell + '.part.npy')).rename(target)
@@ -225,7 +338,8 @@ def run(opt, device):
 
 def check(opt, device):
     P = Period(opt.period, device)
-    cells = ['h%d_%s' % (h, a) for h in (0, 64, 256) for a in ('short', 'rand', 'near', 'local', 'fit', 'near_group', 'local_group')] + ['h64_group', 'h64_retr', 'h64_raefcode', 'week', 'weekold']
+    cells = opt.cells or ['h%d_%s' % (h, a) for h in (0, 64, 256) for a in ('short', 'rand', 'near', 'local', 'fit', 'near_group', 'local_group')] + [
+        'h64_group', 'h64_retr', 'h64_raefcode', 'h16_fit', 'h16_cguard', 'h16_cgridge', 'h64_cguard', 'h64_cgridge', 'week', 'weekold']
     clean = P.series.clone()
     for portion in ('val', 'test'):
         for i in (0, 700, P.windows[portion] - 1):
@@ -270,6 +384,7 @@ def main():
     sub.choices['run'].add_argument('--limit', type=int, default=0, help='a bounded check only: the first windows')
     sub.choices['run'].add_argument('--root', default=str(REPO / 'results' / 'fmcontext'))
     sub.choices['check'].add_argument('--stored', help='forecasts of the same model from another machine')
+    sub.choices['check'].add_argument('--cells', nargs='+', help='K4 on these cells only')
     opt = ap.parse_args()
     with torch.no_grad():
         dict(run=run, check=check)[opt.mode](opt, torch.device(opt.device))
