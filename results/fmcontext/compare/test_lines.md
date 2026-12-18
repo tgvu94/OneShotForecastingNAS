@@ -9,6 +9,7 @@ Measure: the MAE over steps 1 to 12 at the new sensors as a ratio to the calibra
 | `h64_fit` | 1.118 | 1.075 | 1.080 | 1.083 | 1.089 |
 | `h64_fit + cal` | 1.112 | 1.072 | 1.081 | 1.093 | 1.090 |
 | `h64_group` | 1.566 | 1.443 | 1.525 | 1.484 | 1.504 |
+| `h64_raefcode` | 1.396 | 1.327 | 1.420 | 1.384 | 1.382 |
 | `h64_rand` | 1.301 | 1.261 | 1.314 | 1.267 | 1.285 |
 | `h64_retr` | 1.412 | 1.342 | 1.452 | 1.411 | 1.404 |
 | `h64_short` | 1.634 | 1.507 | 1.593 | 1.538 | 1.568 |
@@ -39,6 +40,7 @@ Each cell: the mean difference (lower end of the one-sided 95 % interval). M = `
 |---|---|---|---|---|---|
 | A: R(256) - M(64), pairs are the seeds | 0.032 (0.022) | 0.031 (0.024) | 0.047 (0.037) | 0.062 (0.054) | pass, 4 of 4 |
 | B: `retr` - M(64), pairs are the days | 0.294 (0.212) | 0.269 (0.196) | 0.370 (0.286) | 0.325 (0.265) | pass, 4 of 4 |
+| B-code: `raefcode` - M(64), pairs are the days | 0.279 (0.195) | 0.254 (0.184) | 0.338 (0.259) | 0.299 (0.241) | pass, 4 of 4 |
 | C: M(64) + cal, `pinit` at 1,024 | 1.112, 1.088 | 1.072, 1.037 | 1.081, 1.050 | 1.093, 1.056 | FAIL, 0 of 4 |
 
 ## Reported, no line
@@ -48,6 +50,7 @@ Their error minus the error of M. Positive: M is better.
 | Against | pems06:2020 | pems06:2025 | pems03:2020 | pems03:2025 |
 |---|---|---|---|---|
 | R(256), pairs are the days: mean (lower end), days won | 0.034 (0.013), 6 of 6 | 0.032 (0.004), 5 of 6 | 0.047 (0.018), 5 of 6 | 0.061 (0.043), 6 of 6 |
+| `raefcode` - `retr` (positive: `retr` is better) | -0.015 (-0.018) | -0.015 (-0.019) | -0.031 (-0.038) | -0.027 (-0.031) |
 | short | 0.514 (0.349) | 0.434 (0.308) | 0.507 (0.365) | 0.451 (0.341) |
 | group | 0.446 (0.292) | 0.370 (0.252) | 0.439 (0.310) | 0.396 (0.296) |
 | rand | 0.182 (0.106) | 0.187 (0.107) | 0.231 (0.147) | 0.181 (0.123) |
