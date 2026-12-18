@@ -183,12 +183,19 @@ def table(opt):
             if 'h64_raefcode' in O:
                 rows['B_code'] = days('h64_raefcode', M)
                 rows['raefcode_retr'] = days('h64_raefcode', 'h64_retr')
+            for arm in ('cguard', 'cgridge'):
+                if 'h64_' + arm in O:
+                    rows['G_' + arm] = days('h64_' + arm, M)
+                if 'h16_' + arm in O and 'h16_' + opt.single in O:
+                    rows['G16_' + arm] = days('h16_' + arm, 'h16_' + opt.single)
             if cal in O:
                 rows['C'] = dict(ours=ratio[cal], theirs=ratio['c1024_pinit'], difference=seeds('c1024_pinit', cal))
             rows['reported'] = {k: v for k, v in dict(
                 short=days('h64_short', M), group=days('h64_group', M), rand=days('h64_rand', M), week=days('week', M),
                 equal_release=seeds(best[64], M), equal_res=seeds('c64_res', M), zero_release=seeds(best[0], M0), zero_stat=seeds('c0_stat', M0),
                 at_256_release=seeds(best[256], 'h256_' + opt.single), at_256_res=seeds('c256_res', 'h256_' + opt.single)).items()}
+            if 'h16_' + opt.single in O:
+                rows['reported']['at_16_against_release_256'] = seeds(best[256], 'h16_' + opt.single)
     P = list(result['periods'])
     arms = sorted({a for p in P for a in result['periods'][p]['ratio']}, key=lambda a: (not a.startswith(('h', 'week')), a))
     lines += ['| Arm | %s | Mean |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
@@ -210,7 +217,9 @@ def table(opt):
         lines += ['', '## Lines', '', 'Each cell: the mean difference (lower end of the one-sided 95 %% interval). M = `%s`, at zero history `%s`.' % (opt.single, opt.zero), '',
                   '| Line | %s | Result |' % ' | '.join(P), '|---|' + '---|' * (len(P) + 1)]
         verdict = {}
-        named = (('A', 'A: R(256) - M(64), pairs are the seeds'), ('B', 'B: `retr` - M(64), pairs are the days'), ('B_code', 'B-code: `raefcode` - M(64), pairs are the days'))
+        named = (('A', 'A: R(256) - M(64), pairs are the seeds'), ('B', 'B: `retr` - M(64), pairs are the days'), ('B_code', 'B-code: `raefcode` - M(64), pairs are the days'),
+                 ('G_cguard', 'G: `cguard` - M(64), pairs are the days'), ('G_cgridge', 'G: `cgridge` - M(64), pairs are the days'),
+                 ('G16_cguard', 'G16: `cguard` - M(16), pairs are the days'), ('G16_cgridge', 'G16: `cgridge` - M(16), pairs are the days'))
         for k, text in (v for v in named if all(v[0] in result['periods'][p] for p in P)):
             ok = [result['periods'][p][k]['mean'] > 0 and result['periods'][p][k]['lower'] > 0 for p in P]
             verdict[k] = sum(ok)
