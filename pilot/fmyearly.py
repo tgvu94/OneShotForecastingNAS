@@ -194,7 +194,15 @@ def cmd_check(args) -> int:
                 if r["predictor"] == "last":
                     mine = ours[int(r["year"])]["all" if r["cohort"] == "all" else "new_to_previous"][int(r["horizon"])]
                     gap, cells = max(gap, abs(mine / float(r["MAE"]) - 1)), cells + 1
-            res[f"C {district}"] = {"largest relative gap": gap, "cells": cells, "pass": gap < REFERENCE_TOLERANCE}
+            published = {}
+            for r in csv.DictReader((RELEASE / "benchmark_release/results/training_free_references.csv").open()):
+                if r["district"] == district.upper() and r["reference"] == "last_value":
+                    vals = [ours[y][r["cohort"]][int(r["horizon"])] for y in ours]
+                    vals = [v for v in vals if v is not None]
+                    published[f'{r["cohort"]} {r["horizon"]}'] = {"ours": statistics.mean(vals), "published": float(r["MAE"]), "years": len(vals)}
+                    gap = max(gap, abs(statistics.mean(vals) / float(r["MAE"]) - 1))
+            res[f"C {district}"] = {"largest relative gap": gap, "cells": cells, "published equal-year": published,
+                                    "pass": gap < REFERENCE_TOLERANCE}
             print("C", district, res[f"C {district}"], flush=True)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(res, indent=1))
