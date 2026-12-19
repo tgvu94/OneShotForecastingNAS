@@ -4,6 +4,8 @@ sensors (Survey/experiments/fmcontext-plan.md).  Zero-shot: nothing is trained. 
   python -m pilot.fmcontext run --period pems06:2020 --portion val --cells h64_near h64_short week
   python -m pilot.fmcontext check --period pems06:2020 [--stored out.npz]
   python -m pilot.fmcontext run --model tirex2g ...   TiRex-2-g (arXiv 2607.01204) in place of Chronos-2, the univariate cells only
+  python -m pilot.fmcontext run --period metrla ...   a dataset with no real arrival (metrla, chengdu, shenzhen): 20 % of its
+                                                     sensors, drawn with seed 0, are new at each window; split 70/10/20
 
 A cell is h<h>_<arm>, with h the history in windows (the arm reads the last h + 35 rows of the new sensor, or 12 rows at
 h = 0), or `week` (the real record, new sensors), or `weekold` (the real record, established sensors).  Arms:
@@ -17,13 +19,14 @@ h = 0), or `week` (the real record, new sensors), or `weekold` (the real record,
   cguard, cgridge          the 100 candidates of `fit` rebuild the rows before the own rows by the conditional expectation of
                            ContextGuard (github.com/XingjianZhang-dev/contextguard), with no gate: its pooled pairwise moments
                            and ridge 1e-3, or its ridge estimator on the complete rows
-Writes results/fmcontext/<district>_<year>/<portion>_s<stride>[_<model>]/<cell>.npy [windows, sensors, 12] and <cell>.json, with
+Writes results/fmcontext/<district>_<year> or <dataset>/<portion>_s<stride>[_<model>]/<cell>.npy [windows, sensors, 12] and <cell>.json, with
 no suffix for Chronos-2.  A finished cell is skipped.
 """
 import argparse
 import json
 import os
 from pathlib import Path
+import pickle
 import time
 
 import numpy as np
@@ -36,12 +39,14 @@ DATABASE, NEAREST, THRESHOLD = 10000, 16, 1.0
 RIDGE, GRID, COMPLETE, CHUNK, SOLVES = 1e-3, (1e-4, 1e-3, 1e-2, 3e-2, 1e-1, 3e-1, 1., 3., 10.), 5, 128, 8192
 BUNDLES = 'stae_s59to63'
 MODELS = {'chronos2': 'amazon/chronos-2', 'tirex2g': 'NX-AI/TiRex-2-gifteval-zs'}
+STATIC, NEW_SHARE, SPLIT = dict(metrla=('METR-LA', 288), chengdu=('CHENGDU', 144), shenzhen=('SHENZHEN', 144)), .2, (.7, .2)
 
 
 class Period:
     def __init__(self, name, device):
         self.district, year = name.split(':')
         self.year, self.device = int(year), device
+        self.folder, self.day = '%s_%d' % (self.district, self.year), 288
         folder = REPO / 'results' / 'evost' / self.district / 'data' / 'bundles'
         z = np.load(folder / BUNDLES / ('%s_%d.npz' % (self.district.upper(), self.year)))
         parts = [np.asarray(z['raw_' + p], np.float64) for p in ('train', 'val', 'test')]
@@ -75,6 +80,46 @@ class Period:
             self._database = w[torch.isfinite(w).all(1)][:DATABASE]
             assert len(self._database) == DATABASE
         return self._database
+
+
+def graph_hops(a):
+    hops = np.full(a.shape, np.inf)
+    reached = np.eye(len(a), dtype=bool)
+    hops[reached], front, step = 0, reached.copy(), a.astype(np.float64)
+    for k in range(1, len(a)):
+        front = (front @ step > 0) & ~reached
+        if not front.any():
+            break
+        hops[front], reached = k, reached | front
+    return hops
+
+
+class Static(Period):
+    def __init__(self, name, device):
+        stem, self.day = STATIC[name]
+        self.district, self.year, self.device, self.folder = name, 0, device, name
+        folder = Path(os.environ['NAS_DATA_ROOT']) / 'PEMS'
+        raw = np.asarray(np.load(folder / (stem + '.npz'))['data'][..., 0], np.float64)
+        raw[~np.isfinite(raw) | (raw == 0)] = np.nan
+        rows, sensors = raw.shape
+        train, test = round(SPLIT[0] * rows), round(SPLIT[1] * rows)
+        self.start = dict(val=train, test=rows - test)
+        self.windows = dict(val=rows - test - train - 2 * STEPS, test=test - 2 * STEPS)
+        self.series = torch.as_tensor(raw, device=device)
+        new = np.zeros(sensors, bool)
+        new[np.random.default_rng(0).choice(sensors, round(NEW_SHARE * sensors), replace=False)] = True
+        self.K, self.U = np.flatnonzero(~new), np.flatnonzero(new)
+        with open(folder / ('adj_%s.pkl' % stem), 'rb') as f:
+            a = pickle.load(f, encoding='latin1')
+        a = np.asarray(a[2] if isinstance(a, list) else a) > 0                      # METR-LA keeps the DCRNN form: ids, index, matrix
+        hops = graph_hops(a | a.T)
+        self.by_distance = torch.as_tensor(np.argsort(hops[self.U][:, self.K], 1, kind='stable')[:, :LOCAL], device=device)
+        self._database = None
+        self.notes = {}
+
+
+def period(name, device):
+    return Period(name, device) if ':' in name else Static(name, device)
 
 
 def zero(a):
@@ -326,8 +371,8 @@ def cell_forecast(P, pipe, portion, index, cell, batch):
 
 
 def run(opt, device):
-    P = Period(opt.period, device)
-    folder = Path(opt.root) / ('%s_%d' % (P.district, P.year)) / ('%s_s%d' % (opt.portion, opt.stride) + ('' if opt.model == 'chronos2' else '_' + opt.model))
+    P = period(opt.period, device)
+    folder = Path(opt.root) / P.folder / ('%s_s%d' % (opt.portion, opt.stride) + ('' if opt.model == 'chronos2' else '_' + opt.model))
     folder.mkdir(parents=True, exist_ok=True)
     index = np.arange(0, P.windows[opt.portion], opt.stride)[:opt.limit or None]
     pipe = rev = None
@@ -355,7 +400,7 @@ def run(opt, device):
 
 
 def check(opt, device):
-    P = Period(opt.period, device)
+    P = period(opt.period, device)
     cells = opt.cells or ['h%d_%s' % (h, a) for h in (0, 64, 256) for a in ('short', 'rand', 'near', 'local', 'fit', 'near_group', 'local_group')] + [
         'h64_group', 'h64_retr', 'h64_raefcode', 'h16_fit', 'h16_cguard', 'h16_cgridge', 'h64_cguard', 'h64_cgridge', 'week', 'weekold']
     clean = P.series.clone()

@@ -3,6 +3,7 @@
   python -m pilot.fmcontext_read table  --portion val            every cell, and the choice of the method M
   python -m pilot.fmcontext_read table  --portion test --single fit --zero local     the lines A, B and C
   python -m pilot.fmcontext_read second --portion test           the lines A2, B2, G2 and G2-16 with TiRex-2-g
+  python -m pilot.fmcontext_read outside                         the lines B3, G3 and G3-16 on METR-LA, Chengdu and Shenzhen
   python -m pilot.fmcontext_read repeat                          K1: the runs against the stored study newsensor_guard
   python -m pilot.fmcontext_read whole --run DIR --bundle B.npz  K2: a run with every window written against its metrics file
 
@@ -19,6 +20,9 @@ import torch
 
 from pilot.newsensor_compare import REPO
 from pilot.newsensor_zero import T95
+
+T95 = {**T95, 10: 1.812, 11: 1.796, 12: 1.782, 13: 1.771, 14: 1.761, 15: 1.753, 16: 1.746, 17: 1.740, 18: 1.734, 19: 1.729,
+       20: 1.725, 21: 1.721, 22: 1.717, 23: 1.714, 24: 1.711, 25: 1.708}
 
 PERIODS = ('pems06:2020', 'pems06:2025', 'pems03:2020', 'pems03:2025')
 SEEDS, STUDY, STEPS, DAY = (59, 60, 61, 62, 63), 'newsensor_fmcontext', 12, 288
@@ -333,6 +337,78 @@ def second(opt):
     print('\n'.join(lines))
 
 
+def outside(opt):
+    from pilot.fmcontext import Static
+    models, M, M16 = dict(chronos2='Chronos-2', tirex2g='TiRex-2-g'), 'h64_fit', 'h16_fit'
+    lines = ['# The borrowed context on datasets outside the corpora of the two models: test portion', '',
+             'Measure: the MAE over steps 1 to 12 at the new sensors (20 %% of the sensors, drawn with seed 0) as a ratio to `week` with '
+             'Chronos-2, the real record of the new sensor, on one window of %d. M = `fit` with the model of the row.' % opt.stride, '']
+    result = dict(portion='test', stride=opt.stride, datasets={})
+    for name in opt.datasets:
+        P = Static(name, 'cpu')
+        y = np.nan_to_num(P.series.numpy()[:, P.U], nan=0.)
+        index = np.arange(0, P.windows['test'], opt.stride)
+        truth = np.lib.stride_tricks.sliding_window_view(y, STEPS, axis=0)[P.start['test'] + index + STEPS]
+        O = {}
+        for model in models:
+            folder = REPO / 'results' / 'fmcontext' / name / ('test_s%d' % opt.stride + ('' if model == 'chronos2' else '_' + model))
+            for f in sorted(folder.glob('*.npy')):
+                if not f.stem.endswith('.part'):
+                    forecast = np.load(f).astype(np.float64)
+                    assert forecast.shape == truth.shape, (name, model, f.stem, forecast.shape)
+                    O[model, f.stem] = sums(forecast, truth)
+        reference = O['chronos2', 'week']
+        day = np.minimum(index // P.day, index.max() // P.day - 1)
+        valid = [v for v in np.unique(day) if reference[1][day == v].sum() > 0]
+
+        def days(theirs, mine):
+            return interval([(mae(O[theirs], day == v) - mae(O[mine], day == v)) / mae(reference, day == v) for v in valid])
+
+        rows = result['datasets'].setdefault(name, dict(new_sensors=len(P.U), windows=len(index), days=len(valid), reference_mae=mae(reference),
+                                                        ratio={'%s %s' % (m, c): mae(s) / mae(reference) for (m, c), s in O.items()}, lines={}, reported={}))
+        for m in models:
+            for key, theirs, mine in (('B3', 'h64_raefcode', M), ('G3', 'h64_cgridge', M), ('G3_16', 'h16_cgridge', M16)):
+                if (m, theirs) in O and (m, mine) in O:
+                    rows['lines'][key, m] = days((m, theirs), (m, mine))
+            for label, theirs in (('`short` - M(64)', 'h64_short'), ('`rand` - M(64)', 'h64_rand'), ('`week` - M(64)', 'week')):
+                if (m, theirs) in O and (m, M) in O:
+                    rows['reported']['%s, %s' % (label, models[m])] = days((m, theirs), (m, M))
+        for h, cell in ((64, M), (16, M16)):
+            if ('chronos2', cell) in O and ('tirex2g', cell) in O:
+                rows['reported']['Chronos-2 M(%d) - TiRex-2-g M(%d)' % (h, h)] = days(('chronos2', cell), ('tirex2g', cell))
+    D = list(result['datasets'])
+    show = lambda r: '%s (%s)' % (fmt(r['mean']), fmt(r['lower']))
+    lines += ['| Arm | %s |' % ' | '.join(D), '|---|' + '---|' * len(D)]
+    arms = sorted({a for d in D for a in result['datasets'][d]['ratio']}, key=lambda a: (a.split()[0] != 'chronos2', a))
+    for a in arms:
+        lines.append('| `%s` | %s |' % (a, ' | '.join(fmt(result['datasets'][d]['ratio'].get(a)) for d in D)))
+    for label, key, form in (('New sensors', 'new_sensors', '%d'), ('Windows', 'windows', '%d'), ('Days (pairs)', 'days', '%d'), ('MAE of `chronos2 week`', 'reference_mae', '%.3f')):
+        lines.append('| %s | %s |' % (label, ' | '.join(form % result['datasets'][d][key] for d in D)))
+    lines += ['', '## Lines', '', 'Each cell: the mean difference (lower end of the one-sided 95 % interval), the days as pairs. A line passes for a model at 2 of 3 datasets.', '',
+              '| Line | Model | %s | Result |' % ' | '.join(D), '|---|---|' + '---|' * (len(D) + 1)]
+    verdict, named = {}, (('B3', '`raefcode` - M(64)'), ('G3', '`cgridge` - M(64)'), ('G3_16', '`cgridge` - M(16)'))
+    for key, text in named:
+        for m in models:
+            if all((key, m) in result['datasets'][d]['lines'] for d in D):
+                cells = [result['datasets'][d]['lines'][key, m] for d in D]
+                ok = sum(c['mean'] > 0 and c['lower'] > 0 for c in cells)
+                verdict['%s %s' % (key, m)] = dict(datasets=ok, passed=ok >= 2)
+                lines.append('| %s: %s | %s | %s | %s, %d of %d |' % (key.replace('_', '-'), text, models[m], ' | '.join(show(c) for c in cells), 'pass' if ok >= 2 else 'FAIL', ok, len(D)))
+    result['verdict'] = verdict
+    lines += ['', '## Reported, no line', '', 'Their error minus the error of M, in units of the reference. Positive: M is better.', '',
+              '| Against | %s |' % ' | '.join(D), '|---|' + '---|' * len(D)]
+    for k in result['datasets'][D[0]]['reported']:
+        if all(k in result['datasets'][d]['reported'] for d in D):
+            lines.append('| %s | %s |' % (k, ' | '.join(show(result['datasets'][d]['reported'][k]) for d in D)))
+    for d in D:
+        result['datasets'][d]['lines'] = {'%s %s' % k: v for k, v in result['datasets'][d]['lines'].items()}
+    out = REPO / 'results' / 'fmcontext' / 'compare'
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'outside_test_lines.md').write_text('\n'.join(lines) + '\n')
+    (out / 'outside_test_lines.json').write_text(json.dumps(result, indent=1, default=float) + '\n')
+    print('\n'.join(lines))
+
+
 def metrics(folder):
     return {(r['portion'], r['cohort'], r['arm']): (r['calibrated']['H12_MAE'], r['calibrated']['valid_targets']) for r in map(json.loads, (folder / 'e3_metrics.jsonl').read_text().splitlines())}
 
@@ -381,6 +457,9 @@ def main():
     p.add_argument('--model', default='tirex2g')
     p.add_argument('--stride', type=int, default=8)
     p.add_argument('--periods', nargs='+', default=PERIODS)
+    p = sub.add_parser('outside')
+    p.add_argument('--stride', type=int, default=8)
+    p.add_argument('--datasets', nargs='+', default=('metrla', 'chengdu', 'shenzhen'))
     p = sub.add_parser('repeat')
     p.add_argument('--periods', nargs='+', default=PERIODS)
     p = sub.add_parser('whole')
@@ -388,7 +467,7 @@ def main():
     p.add_argument('--bundle', required=True)
     opt = ap.parse_args()
     with torch.no_grad():
-        dict(table=table, second=second, repeat=repeat, whole=whole)[opt.mode](opt)
+        dict(table=table, second=second, outside=outside, repeat=repeat, whole=whole)[opt.mode](opt)
 
 
 if __name__ == '__main__':
