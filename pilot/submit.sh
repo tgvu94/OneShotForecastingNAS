@@ -112,7 +112,7 @@
 #                                                          (pilot/sensorsample_stid.sbatch): one job named ls_<DATASET> (JOB_NAME overrides),
 #                                                          8 h (TIME overrides); SEEDS and NAME select the runs; ROOT is unused
 #   ARM=S TARGET=m_speed pilot/submit.sh citytraffic results/citytraffic/m_speed -> one run of the release of the city-traffic benchmark
-#                                                          (pilot/citytraffic.sbatch, Survey/experiments/citytraffic-plan.md); NARVAL_GPU=a100 MEM=...
+#                                                          (pilot/citytraffic.sbatch, Survey/experiments/citytraffic-plan.md); NARVAL_GPU=a100 MEM=...; TAG INIT: a warm start
 #   pilot/submit.sh largecost [ROOT]                    -> cost projection of models at LargeST CA from a few epochs, in the tree of the
 #                                                          FaST release (pilot/largecost_probe.sbatch): one job named lc_probe (JOB_NAME
 #                                                          overrides), 8 h (TIME overrides); RUNS and EPOCHS select the runs; ROOT is unused
