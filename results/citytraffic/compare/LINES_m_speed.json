@@ -728,6 +728,20 @@
   "verdict": "pass",
   "weak": true
  },
+ "line_C_card": {
+  "card_root": "results/citytraffic/h100_timing/R_s1",
+  "hardware": "NVIDIA H100 80GB HBM3",
+  "k": 3484,
+  "r": 1.1638956730561107,
+  "val_gap": {
+   "871": -1.3684994128904115e-05,
+   "1742": 0.0061626341146681085,
+   "2613": 0.0126237173044359,
+   "3484": -0.007926670080267706
+  },
+  "t_1pct_h": 3.506607038206441,
+  "verdict": "pass"
+ },
  "line_G": {
   "R_over_S": 0.004675006925877856,
   "within_1pct": true

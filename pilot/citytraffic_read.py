@@ -23,11 +23,25 @@ def read_run(folder):
     return row
 
 
+def read_ratio(base, card, epoch_steps=871):
+    def hist(folder):
+        lines = next(Path(folder).rglob('history.jsonl')).read_text().splitlines()
+        return {h['step']: h for h in map(json.loads, filter(str.strip, lines)) if h.get('eligible', True)}
+    a, b = hist(base), hist(card)
+    ends = [k for k in sorted(b) if k % epoch_steps == 0 and k in a]
+    k = ends[-1]
+    span = lambda h: h[k]['elapsed_seconds'] - h[epoch_steps]['elapsed_seconds']
+    hardware = json.loads(next(Path(card).rglob('result.json')).read_text())['hardware']
+    return {'card_root': str(card), 'hardware': hardware, 'k': k, 'r': span(a) / span(b),
+            'val_gap': {s: b[s]['validation_metric'] / a[s]['validation_metric'] - 1 for s in ends}}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--root', default='results/citytraffic/m_speed')
     p.add_argument('--target', default='m_speed')
     p.add_argument('--seed', type=int, default=1)
+    p.add_argument('--ratio', help='root of a timing run of the bar arm on another card')
     a = p.parse_args()
     runs = {arm: read_run(Path(a.root) / f'{arm}_s{a.seed}') for arm in ('S', 'R')}
     out = {'root': a.root, 'runs': runs}
@@ -44,6 +58,10 @@ def main():
         t = runs[bar]['t_1pct_h']
         out['line_C'] = {'bar': bar, 't_1pct_h': t, 'verdict': 'pass' if t >= 3 else 'stop',
                          'weak': 2 <= t <= 5}
+        if a.ratio:
+            ratio = read_ratio(Path(a.root) / f'{bar}_s{a.seed}', Path(a.ratio) / f'{bar}_s{a.seed}')
+            t_card = t / ratio['r']
+            out['line_C_card'] = dict(ratio, t_1pct_h=t_card, verdict='pass' if t_card >= 3 else 'stop')
         out['line_G'] = {'R_over_S': r['test'] / s['test'] - 1, 'within_1pct': abs(r['test'] / s['test'] - 1) <= 0.01}
     compare = Path(a.root).parent / 'compare'
     compare.mkdir(parents=True, exist_ok=True)
