@@ -8,6 +8,7 @@ import yaml
 
 sys.path.insert(0, os.getcwd())
 import run_single_experiment as rse  # noqa: E402
+from citytransfer_map import map_embeddings  # noqa: E402
 
 EMBEDDINGS = 'features_preparator.node_embeddings.weight'
 INPUT = 'input_linear.weight'
@@ -43,7 +44,7 @@ def input_column_map(source_dataset, dataset, source_width, target_width):
     return columns, targets
 
 
-def train_from(init_path, train):
+def train_from(init_path, train, use_map=False):
     state = torch.load(init_path, map_location='cpu', weights_only=True)['model_state']
     source = {k: v for k, v in state.items() if k != EMBEDDINGS}
     source_dataset = yaml.safe_load((Path(init_path).parents[1] / 'args.yaml').read_text())['dataset']
@@ -67,12 +68,20 @@ def train_from(init_path, train):
                 weights[INPUT] = merged
                 note = (f'; {INPUT}: {len(columns)} of {target[INPUT].shape[1]} input columns from the source, '
                         f'the other {target[INPUT].shape[1] - len(columns)} keep their own initial value')
+            if use_map:
+                embeddings, record = map_embeddings(Path('data') / f'{source_dataset}.npz', Path('data') / f'{dataset.name}.npz',
+                                                    state[EMBEDDINGS].numpy(), state_handler.checkpoint_dir)
+                if embeddings.shape != tuple(target[EMBEDDINGS].shape):
+                    raise ValueError(f'mapped embeddings {embeddings.shape} do not fit {tuple(target[EMBEDDINGS].shape)}')
+                weights[EMBEDDINGS] = torch.from_numpy(embeddings)
+                print(f'mapped embeddings: {record}', flush=True)
             model.load_state_dict(weights, strict=False)
             from_source = sum(v.numel() for k, v in weights.items() if k != INPUT)
             from_source += weights[INPUT].shape[0] * len(columns) if INPUT in reshaped else 0
             print(f'warm start from {init_path} ({source_dataset}): {len(weights)} tensors, '
                   f'{from_source} weights from the source{note}; '
-                  f'{EMBEDDINGS} keeps its own initial value ({target[EMBEDDINGS].numel()} weights)', flush=True)
+                  f'{EMBEDDINGS}: {"from the map" if use_map else "keeps its own initial value"} '
+                  f'({target[EMBEDDINGS].numel()} weights)', flush=True)
         return train(model, *args, dataset=dataset, state_handler=state_handler, **kwargs)
 
     return train_with_source_weights
@@ -83,5 +92,5 @@ if __name__ == '__main__':
     if separator != '--':
         sys.exit('usage: citytransfer_warm.py INIT -- <arguments of run_single_experiment.py>')
     sys.argv = ['run_single_experiment.py', *release_args]
-    rse.train = train_from(init_path, rse.train)
+    rse.train = train_from(init_path, rse.train, use_map=os.environ.get('MAP') == '1')
     rse.main()
