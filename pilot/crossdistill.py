@@ -32,7 +32,8 @@ H, DAY, WEEK = fl.H, 288, 2016
 DAYS, RECENT, SIDE = 14, 36, 12
 FIRST = DAY * DAYS + SIDE
 TARGETS, CITIES, PAIRS = ft.TARGETS, ft.CITIES, ft.PAIRS
-ROOT = Path("results/crossdistill/crosscity_out12")
+BASE = Path("results/crossdistill/crosscity_out12")                        # the teacher, the checks and the zero-shot bars
+ROOT = Path("results/crossdistill/crosscity_validscale_out12")
 TEACHER, SMALLEST, OLD = "chronos-3-small", "chronos-3-tiny", "chronos-2"
 STRIDE = {"pems03": 6, "pems04": 6, "pems08": 6, "pems07": 12, "metrla": 12, "pemsbay": 12}
 FAMILY = {"label": ("label", "label_same"), "distill": ("mix", "soft")}
@@ -45,6 +46,7 @@ STID_FULL = {"pems04": (17.9889, 0.0264), "pems08": (13.4947, 0.0027), "metrla":
 OLD_STORED = {"pems04": 18.0003, "pems08": 13.4234, "metrla": 3.1752}
 H_MARGIN, H_CITIES, M_MARGIN, NEED = 0.03, 3, 0.01, 3
 YEAR = 365 * DAY
+LIVE = 0.1                                                                # a context with fewer valid values has no usable scale: no loss there
 
 
 def data_root() -> Path:
@@ -77,6 +79,7 @@ class City:
         total = [np.concatenate([np.zeros((1, self.N)), np.cumsum(a, 0)]) for a in (ok, v, v * v)]
         r = np.arange(len(x) + 1)
         k, s1, s2 = (t[r] - t[np.maximum(r - DAY * DAYS, 0)] for t in total)
+        self.live = torch.from_numpy((k >= LIVE * DAY * DAYS).astype(np.float32)).to(device)
         k = np.maximum(k, 1)
         mean = s1 / k
         sd = np.sqrt(np.maximum(s2 / k - mean ** 2, 0)) + 0.01 * np.abs(mean) + 1e-3
@@ -134,7 +137,7 @@ class Student(nn.Module):
 
 # ------------------------------------------------------------------------------------------------------------ the student
 def soft_path(ds: str) -> Path:
-    return ROOT / "teacher" / f"{ds}.npy"
+    return BASE / "teacher" / f"{ds}.npy"
 
 
 def fit(arm: str, sources: tuple, steps: int, seed: int, device):
@@ -156,10 +159,11 @@ def fit(arm: str, sources: tuple, steps: int, seed: int, device):
         r = rows[k][w]
         f, m, s = c.features(r, j)
         at = torch.from_numpy(r).to(device)[:, None] + ahead
-        p, y, ok = model(f), (c.x[at, j[:, None]] - m) / s, c.ok[at, j[:, None]]
+        live = c.live[at[:, :1], j[:, None]]
+        p, y, ok = model(f), (c.x[at, j[:, None]] - m) / s, c.ok[at, j[:, None]] * live
         loss = (1 - share) * ((p - y).abs() * ok).sum() / ok.sum().clamp_min(1)
         if share:
-            loss = loss + share * (p - (soft[k][torch.from_numpy(w).to(device), :, j] - m) / s).abs().mean()
+            loss = loss + share * ((p - (soft[k][torch.from_numpy(w).to(device), :, j] - m) / s).abs() * live).sum() / (live.sum().clamp_min(1) * H)
         opt.zero_grad(set_to_none=True)
         loss.backward()
         nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -256,12 +260,12 @@ def cmd_check(args, device) -> int:
     same = np.abs(forecast(model, c, c.choice[:1]) - forecast(model, changed, c.choice[:1])).max()
     out["student"] = {"seconds per step": seconds / 2000, "change of a forecast when the rows after it change": float(same), "weights": sum(p.numel() for p in model.parameters())}
     print(json.dumps(out["student"]), flush=True)
-    put(ROOT / "check.json", out)
+    put(BASE / "check.json", out)
     return 0
 
 
 def cmd_teacher(args, device) -> int:
-    line = json.loads((ROOT / "line_h.json").read_text())
+    line = json.loads((BASE / "line_h.json").read_text())
     if line["stop"]:
         print("refusing: line H stops the plan")
         return 1
@@ -272,7 +276,7 @@ def cmd_teacher(args, device) -> int:
         c, t0 = City(ds, device), time.time()
         p = frozen.forecast(c, c.rows("soft"))
         ft.save(soft_path(ds), p)
-        put(ROOT / "teacher" / f"{ds}.json", {"windows": len(p), "seconds": time.time() - t0, "parts": frozen.parts, "mae": scores(p, c.truth(c.rows("soft")))["mae"]})
+        put(BASE / "teacher" / f"{ds}.json", {"windows": len(p), "seconds": time.time() - t0, "parts": frozen.parts, "mae": scores(p, c.truth(c.rows("soft")))["mae"]})
         print("teacher", ds, len(p), f"{time.time() - t0:.0f} s", flush=True)
     return 0
 
@@ -361,7 +365,7 @@ def online(step, device, repeats: int = 30) -> float:
 
 
 def cmd_bars(args, device) -> int:
-    path = ROOT / "bars.json"
+    path = BASE / "bars.json"
     res = json.loads(path.read_text()) if path.exists() else {}
     cities = {ds: City(ds, device) for ds in TARGETS}
     for name in (SMALLEST, TEACHER, OLD):
@@ -399,7 +403,7 @@ def cmd_bars(args, device) -> int:
 
 
 def cmd_table(args, device) -> int:
-    bars, line_h = json.loads((ROOT / "bars.json").read_text()), json.loads((ROOT / "line_h.json").read_text())
+    bars, line_h = json.loads((BASE / "bars.json").read_text()), json.loads((ROOT / "line_h.json").read_text())
     runs = {(f, D): [json.loads(final_path(f, D, s).read_text()) for s in SEEDS] for f in FAMILY for D in TARGETS if all(final_path(f, D, s).exists() for s in SEEDS)}
     v = {k: np.array([r["mae"] for r in x]) for k, x in runs.items()}
     L = ["# crossdistill: one small model for many cities, with no training at the new city", "",
