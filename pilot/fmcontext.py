@@ -11,7 +11,7 @@ A cell is h<h>_<arm>, with h the history in windows (the arm reads the last h + 
 h = 0), or `week` (the real record, new sensors), or `weekold` (the real record, established sensors).  Arms:
   short                    own rows only
   rand, near, local, fit   the rows before the own rows are borrowed: 5 random donors, the 5 best scaled donors, the same
-                           among the 50 nearest by position, a combination of the 100 best scaled donors
+                           among the 50 nearest by position, a combination of the 100 best scaled donors (no row when none is valid)
   near_group, local_group  the same, and the 5 donors are further variates of the item
   group                    own rows, with the donors of `near` as further variates
   retr                     RAEF (arXiv 2608.14054): the nearest 16 of 10,000 training windows, written before the own rows
@@ -148,7 +148,7 @@ def combination(own, donors, scale, error):
     size = (t ** 2).sum(1).clamp_min(1e-9)
     gram = torch.bmm(d, d.transpose(1, 2)) / size[:, None, None]
     weights = combine_each(gram, torch.bmm(d, t[:, :, None])[:, :, 0] / size[:, None], None, ok, steps=300)
-    return cand, weights
+    return cand, weights.masked_fill(~ok.any(1, keepdim=True), 0.)           # no valid candidate: the simplex step returns rounding noise
 
 
 def contexts(P, portion, i, cell, rng):
