@@ -99,6 +99,9 @@
 #   STEP=check pilot/submit.sh fmshort                  -> a new city with less than one week of data (pilot/fmshort.sbatch, Survey/experiments/fmshort-plan.md):
 #                                                          STEP is check, zero (PARTS), choice (ARM, PAIRS, RATES) or final (ARM, TARGETS, SEEDS);
 #                                                          JOB_NAME and TIME override; needs ~/chronos3-venv; ROOT and DATASET are unused
+#   STEP=check pilot/submit.sh fmyearly                 -> a frozen foundation model in place of the yearly re-fit (pilot/fmyearly.sbatch,
+#                                                          Survey/experiments/fmyearly-plan.md): STEP is check, refit (LABELS), zero (DISTRICTS)
+#                                                          or table; JOB_NAME and TIME override; needs ~/chronos3-venv and pilot/fmyearly_setup.sh
 #   STEP=check pilot/submit.sh crossdistill             -> one small model for many cities (pilot/crossdistill.sbatch, Survey/experiments/crossdistill-plan.md):
 #                                                          STEP is a space list of check, bars, label, teacher and distill; JOB_NAME and TIME
 #                                                          override; needs ~/chronos3-venv and the weights of three sizes; ROOT and DATASET are unused
@@ -246,6 +249,7 @@ case "$mode" in
   fmcross) name=${JOB_NAME:-fc_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmroute_cross_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmroute_cross.sbatch ;;   # DATASETS, DAYS, SEEDS and SEED: ALL carries them
   fmtune)  name=${JOB_NAME:-ft_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmtune_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmtune.sbatch ;;   # ARM, PAIRS, RATES, TARGETS and SEEDS: ALL carries them
   fmshort) name=${JOB_NAME:-fh_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmshort_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmshort.sbatch ;;   # PARTS, ARM, PAIRS, RATES, TARGETS and SEEDS: ALL carries them
+  fmyearly) name=${JOB_NAME:-fy_${STEP:?STEP is required}}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmyearly_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmyearly.sbatch ;;   # LABELS and DISTRICTS: ALL carries them
   crossdistill) name=${JOB_NAME:-cd_${STEP:?STEP is required}}; extra=(--time=${TIME:-06:00:00} --output="$NAS_ROOT/logs/crossdistill_${name}_%j.log"); script=pilot/crossdistill.sbatch ;;   # STEP is a space list: ALL carries it
   fmbudgetsel) name=${JOB_NAME:-fs_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmroute_budget_neural_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/fmroute_budget_neural.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DAYS, FOLDS, FORMS and SEEDS: ALL carries them
@@ -266,7 +270,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,CITY=$DATASET" ;;   # STEP, ARM, SEED, BRACKETS, SECONDS_CAP, PRIOR, RUNS, SEEDS, STOP_AFTER: ALL carries them
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (crossdistill | citytraffic | fmshort | fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (fmyearly | crossdistill | citytraffic | fmshort | fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -344,6 +348,11 @@ elif [ "$mode" = fmtune ]; then
   if [ ! -x "$HOME/basicts-venv/bin/python" ] || [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: ~/basicts-venv or the chronos venv is missing"; exit 1; fi
   if [ ! -s results/fmroute/compare/LONG_INPUT.json ]; then echo "refusing: results/fmroute/compare/LONG_INPUT.json is missing (python -m pilot.fmroute_long table)"; exit 1; fi
   mkdir -p results/fmtune/crosscity_out12
+elif [ "$mode" = fmyearly ]; then
+  if [ ! -x "${CHRONOS3_VENV:-$HOME/chronos3-venv}/bin/python" ]; then echo "refusing: the venv with chronos-forecasting 3 is missing (CHRONOS3_VENV)"; exit 1; fi
+  if [ ! -s "$NAS_ROOT/EvoXXLTraffic/benchmark_release/formal_run_relocated.py" ]; then echo "refusing: the release of EvoXXLTraffic is missing (pilot/fmyearly_setup.sh)"; exit 1; fi
+  for d in ${DISTRICTS:-pems05 pems06}; do if [ ! -d "results/fmyearly/${d}_h12/refit" ]; then echo "refusing: the prepared runs of $d are missing (pilot/fmyearly_setup.sh)"; exit 1; fi; done
+  mkdir -p results/fmyearly/compare
 elif [ "$mode" = crossdistill ]; then
   if [ ! -x "${CHRONOS3_VENV:-$HOME/chronos3-venv}/bin/python" ]; then echo "refusing: the venv with chronos-forecasting 3 is missing (CHRONOS3_VENV)"; exit 1; fi
   for m in chronos-2 chronos-3-tiny chronos-3-small; do if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--$m" ]; then echo "refusing: the weights of amazon/$m are missing under hf/"; exit 1; fi; done
