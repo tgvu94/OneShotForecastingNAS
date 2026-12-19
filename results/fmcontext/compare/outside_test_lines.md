@@ -5,17 +5,17 @@ Measure: the MAE over steps 1 to 12 at the new sensors (20 % of the sensors, dra
 | Arm | metrla | chengdu | shenzhen |
 |---|---|---|---|
 | `chronos2 h16_cgridge` | 1.238 | 1.281 | 1.295 |
-| `chronos2 h16_fit` | 1.195 | 1.195 | 1.249 |
+| `chronos2 h16_fit` | 1.198 | 1.195 | 1.249 |
 | `chronos2 h64_cgridge` | 1.203 | 1.198 | 1.221 |
-| `chronos2 h64_fit` | 1.151 | 1.147 | 1.198 |
+| `chronos2 h64_fit` | 1.179 | 1.147 | 1.198 |
 | `chronos2 h64_raefcode` | 1.270 | 1.407 | 1.405 |
 | `chronos2 h64_rand` | - | 1.315 | 1.348 |
 | `chronos2 h64_short` | 1.315 | 1.690 | 1.624 |
 | `chronos2 week` | 1.000 | 1.000 | 1.000 |
 | `tirex2g h16_cgridge` | 1.278 | 1.279 | 1.290 |
-| `tirex2g h16_fit` | 1.210 | 1.201 | 1.259 |
+| `tirex2g h16_fit` | 1.186 | 1.201 | 1.259 |
 | `tirex2g h64_cgridge` | 1.216 | 1.197 | 1.221 |
-| `tirex2g h64_fit` | 1.148 | 1.153 | 1.207 |
+| `tirex2g h64_fit` | 1.138 | 1.153 | 1.207 |
 | `tirex2g h64_raefcode` | 1.269 | 1.433 | 1.434 |
 | `tirex2g h64_rand` | - | 1.352 | 1.368 |
 | `tirex2g h64_short` | 1.261 | 1.604 | 1.537 |
@@ -31,12 +31,12 @@ Each cell: the mean difference (lower end of the one-sided 95 % interval), the d
 
 | Line | Model | metrla | chengdu | shenzhen | Result |
 |---|---|---|---|---|---|
-| B3: `raefcode` - M(64) | Chronos-2 | 0.156 (0.054) | 0.265 (0.247) | 0.213 (0.192) | pass, 3 of 3 |
-| B3: `raefcode` - M(64) | TiRex-2-g | 0.160 (0.058) | 0.285 (0.269) | 0.233 (0.213) | pass, 3 of 3 |
-| G3: `cgridge` - M(64) | Chronos-2 | 0.045 (0.022) | 0.051 (0.047) | 0.024 (0.020) | pass, 3 of 3 |
-| G3: `cgridge` - M(64) | TiRex-2-g | 0.065 (0.046) | 0.046 (0.041) | 0.015 (0.011) | pass, 3 of 3 |
-| G3-16: `cgridge` - M(16) | Chronos-2 | 0.036 (0.016) | 0.087 (0.081) | 0.047 (0.042) | pass, 3 of 3 |
-| G3-16: `cgridge` - M(16) | TiRex-2-g | 0.063 (0.042) | 0.079 (0.072) | 0.031 (0.027) | pass, 3 of 3 |
+| B3: `raefcode` - M(64) | Chronos-2 | 0.129 (0.026) | 0.265 (0.247) | 0.213 (0.192) | pass, 3 of 3 |
+| B3: `raefcode` - M(64) | TiRex-2-g | 0.172 (0.068) | 0.285 (0.269) | 0.233 (0.213) | pass, 3 of 3 |
+| G3: `cgridge` - M(64) | Chronos-2 | 0.018 (0.001) | 0.051 (0.047) | 0.024 (0.020) | pass, 3 of 3 |
+| G3: `cgridge` - M(64) | TiRex-2-g | 0.077 (0.055) | 0.046 (0.041) | 0.015 (0.011) | pass, 3 of 3 |
+| G3-16: `cgridge` - M(16) | Chronos-2 | 0.033 (0.014) | 0.087 (0.081) | 0.047 (0.042) | pass, 3 of 3 |
+| G3-16: `cgridge` - M(16) | TiRex-2-g | 0.089 (0.061) | 0.079 (0.072) | 0.031 (0.027) | pass, 3 of 3 |
 
 ## Reported, no line
 
@@ -44,9 +44,9 @@ Their error minus the error of M, in units of the reference. Positive: M is bett
 
 | Against | metrla | chengdu | shenzhen |
 |---|---|---|---|
-| `short` - M(64), Chronos-2 | 0.203 (0.093) | 0.554 (0.519) | 0.438 (0.399) |
-| `week` - M(64), Chronos-2 | -0.148 (-0.177) | -0.151 (-0.165) | -0.206 (-0.233) |
-| `short` - M(64), TiRex-2-g | 0.155 (0.046) | 0.461 (0.432) | 0.340 (0.309) |
-| `week` - M(64), TiRex-2-g | -0.208 (-0.243) | -0.154 (-0.168) | -0.201 (-0.227) |
-| Chronos-2 M(64) - TiRex-2-g M(64) | 0.003 (-0.012) | -0.006 (-0.014) | -0.010 (-0.019) |
-| Chronos-2 M(16) - TiRex-2-g M(16) | -0.014 (-0.036) | -0.006 (-0.014) | -0.010 (-0.019) |
+| `short` - M(64), Chronos-2 | 0.175 (0.066) | 0.554 (0.519) | 0.438 (0.399) |
+| `week` - M(64), Chronos-2 | -0.175 (-0.219) | -0.151 (-0.165) | -0.206 (-0.233) |
+| `short` - M(64), TiRex-2-g | 0.167 (0.055) | 0.461 (0.432) | 0.340 (0.309) |
+| `week` - M(64), TiRex-2-g | -0.196 (-0.230) | -0.154 (-0.168) | -0.201 (-0.227) |
+| Chronos-2 M(64) - TiRex-2-g M(64) | 0.043 (0.033) | -0.006 (-0.014) | -0.010 (-0.019) |
+| Chronos-2 M(16) - TiRex-2-g M(16) | 0.015 (0.004) | -0.006 (-0.014) | -0.010 (-0.019) |
