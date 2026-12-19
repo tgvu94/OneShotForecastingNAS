@@ -14,6 +14,11 @@ def history(folder):
     return [r for r in rows if r.get('eligible', True) and r['validation_metric'] is not None]
 
 
+def first_pass(folder, target):
+    rows = [h for h in history(folder) if h['validation_metric'] <= target]
+    return min(rows, key=lambda h: h['step']) if rows else None
+
+
 def warm_reading(root, seed, runs, scratch, warm):
     base, run = runs.get(scratch), runs.get(warm)
     if not base or not run or 'test' not in base:
@@ -22,10 +27,15 @@ def warm_reading(root, seed, runs, scratch, warm):
     map_file = next(folder.rglob('map.json'), None)
     seconds_at_city = json.loads(map_file.read_text())['seconds_at_city'] if map_file else 0.0
     target = 1.01 * base['val_best']
-    reached = [h['elapsed_seconds'] for h in history(folder) if h['validation_metric'] <= target]
-    t = (min(reached) + seconds_at_city) / 3600 if reached else None
-    return {'scratch': scratch, 'target_val': target, 'seconds_at_city': seconds_at_city, 't_h': t,
-            'saving': None if t is None else 1 - t / base['t_1pct_h'], 'val_best': run['val_best'],
+    reference = first_pass(root / f'{scratch}_s{seed}', target)
+    seconds_per_step = reference['elapsed_seconds'] / reference['step']
+    reached = first_pass(folder, target)
+    steps = None if reached is None else reached['step'] + seconds_at_city / seconds_per_step
+    t = None if reached is None else (reached['elapsed_seconds'] + seconds_at_city) / 3600
+    return {'scratch': scratch, 'target_val': target, 'seconds_at_city': seconds_at_city,
+            'steps_scratch': reference['step'], 'steps': steps,
+            'saving': None if steps is None else 1 - steps / reference['step'], 't_h': t,
+            'saving_hours': None if t is None else 1 - t / base['t_1pct_h'], 'val_best': run['val_best'],
             'no_harm': run['val_best'] <= target, 'complete': 'test' in run}
 
 
