@@ -4,8 +4,9 @@
 #   PORTIONS  space list of val | test (default "val");  CELLS  space list of cells (pilot/fmcontext.py);  STRIDE (default 8)
 #   CHECK=1   the bounded checks K3 and K4 and the seconds per series, on PERIODS;  STORED  the stored forecasts for K3
 #   MODEL     chronos2 (default) | tirex2g, each in its own venv
+#             tirex2g runs with torch.compile off: its venv has no Triton, which torch.compile needs on a GPU
 MODEL=${MODEL:-chronos2}
-if [ "$MODEL" = tirex2g ]; then export NAS_VENV="$HOME/tirex2-venv"; else export NAS_VENV="${CHRONOS_VENV:-$HOME/chronos-venv}"; fi
+if [ "$MODEL" = tirex2g ]; then export NAS_VENV="$HOME/tirex2-venv" TORCHDYNAMO_DISABLE=1; else export NAS_VENV="${CHRONOS_VENV:-$HOME/chronos-venv}"; fi
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
 export HF_HOME="${HF_HOME:-$(dirname "$NAS_ROOT")/hf}" HF_HUB_OFFLINE=1
 echo "fmcontext job $SLURM_JOB_ID on $(hostname) start $(date -Is) commit $(git rev-parse --short HEAD) model $MODEL"
