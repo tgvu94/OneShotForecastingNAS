@@ -110,6 +110,18 @@ def device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
+def seasonal(raw, data, origins) -> dict:
+    """Training-free references from the same 7 days of context; a missing value falls back to the last value."""
+    lead = origins[:, None] + np.arange(1, H + 1)
+    last = last_value(data, origins)
+    days = np.stack([raw[lead - 288 * d].transpose(0, 2, 1) for d in range(1, 8)])
+    base = np.stack([raw[origins - 288 * d][:, :, None] for d in range(1, 8)])
+    with np.errstate(all="ignore"), __import__("warnings").catch_warnings():
+        __import__("warnings").simplefilter("ignore", RuntimeWarning)
+        out = {"week": days[6], "daymean": np.nanmean(days, axis=0), "delta": last + np.nanmean(days - base, axis=0)}
+    return {k: np.where(np.isnan(v), last, v) for k, v in out.items()}
+
+
 def model():
     from pilot import fmshort
     return fmshort.build(MODEL, True, device())
@@ -263,6 +275,23 @@ def cmd_zero(args) -> int:
     return 0
 
 
+def cmd_seasonal(args) -> int:
+    path = ROOT / f"{args.district}_h12" / "seasonal" / "results.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = {}
+    for year, data, cohorts in tasks(args.district):
+        origins = release()[0].split_origins(data, "test")
+        raw = np.where(data["observed"], data["y"], np.nan).astype(np.float64)
+        target = targets(data, origins)
+        for name, pred in seasonal(raw, data, origins).items():
+            score = Score(cohorts)
+            score.add(pred, *target)
+            rows.setdefault(name, []).append({"year": year, "sensors": int(data["x"].shape[1]), "seconds": 0.0, "metrics": score.result()})
+        print(args.district, year, flush=True)
+    path.write_text(json.dumps({"context steps": CONTEXT, "methods": rows}, indent=1))
+    return 0
+
+
 # ------------------------------------------------------------------------------------------------------------- the table
 def yearly(rows) -> dict:
     """{cohort: {year: MAE}} from rows of the release format; a year with no accepted target is left out."""
@@ -293,6 +322,10 @@ def read_arms(district: str) -> dict:
             seeds[s], seconds = yearly(rows), seconds + [sum(r["seconds"] for r in rows)]
         if len(seeds) == len(SEEDS):
             arms[m] = {"seeds": seeds, "seconds": seconds}
+    extra = ROOT / f"{district}_h12" / "seasonal" / "results.json"
+    if extra.exists():
+        for name, rows in json.loads(extra.read_text())["methods"].items():
+            arms[f"SN-{name}"] = {"seeds": {0: yearly(rows)}, "seconds": [0.0]}
     zero = ROOT / f"{district}_h12" / "zero" / "results.json"
     if zero.exists():
         rows = json.loads(zero.read_text())["years"]
@@ -363,11 +396,12 @@ def cmd_table(args) -> int:
                              "same state": (rec["Z3 all 2018-2025"] <= rec["Online-AN all 2018-2025"]) == verdicts["H"]["H1"]}
             oracle = statistics.mean(min(z[y], oan[y]) for y in years)
             verdicts["O"] = {"room": 1 - oracle / statistics.mean(z[y] for y in years)}
-            per_year = ["| Year | Sensors | Z3 | OAN | RT |", "|---|---|---|---|---|"]
-            rt = seed_mean_by_year(arms["Retrain"], "all") if "Retrain" in arms else {}
+            others = {"RT": "Retrain", **{n: n for n in arms if n.startswith("SN-")}}
+            cols = {k: seed_mean_by_year(arms[v], "all") for k, v in others.items() if v in arms}
+            per_year = ["| Year | Sensors | Z3 | OAN | " + " | ".join(cols) + " |", "|---|---|---|---|" + "---|" * len(cols)]
             sensors = {r["year"]: r["sensors"] for r in json.loads((ROOT / f"{district}_h12" / "zero" / "results.json").read_text())["years"]}
             for y in years:
-                per_year.append(f"| {y} | {sensors[y]} | {z[y]:.3f} | {oan[y]:.3f} | {rt.get(y, float('nan')):.3f} |")
+                per_year.append(f"| {y} | {sensors[y]} | {z[y]:.3f} | {oan[y]:.3f} | " + " | ".join(f"{c.get(y, float('nan')):.3f}" for c in cols.values()) + " |")
             lines += per_year + [""]
         cost = {name: {"seconds per stream": statistics.mean(a["seconds"]), **({"series with no context": a["no context"]} if "no context" in a else {})}
                 for name, a in arms.items()}
@@ -393,9 +427,10 @@ def main() -> int:
     sub.add_parser("check")
     sub.add_parser("refit").add_argument("--label", required=True)
     sub.add_parser("zero").add_argument("--district", choices=list(YEARS), required=True)
+    sub.add_parser("seasonal").add_argument("--district", choices=list(YEARS), required=True)
     sub.add_parser("table").add_argument("--to", default=str(ROOT / "compare" / "YEARLY_RECORD.md"))
     args = p.parse_args()
-    return {"prepare": cmd_prepare, "check": cmd_check, "refit": cmd_refit, "zero": cmd_zero, "table": cmd_table}[args.cmd](args)
+    return {"prepare": cmd_prepare, "check": cmd_check, "refit": cmd_refit, "zero": cmd_zero, "seasonal": cmd_seasonal, "table": cmd_table}[args.cmd](args)
 
 
 if __name__ == "__main__":
