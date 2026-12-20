@@ -44,7 +44,7 @@ def input_column_map(source_dataset, dataset, source_width, target_width):
     return columns, targets
 
 
-def train_from(init_path, train, use_map=False):
+def train_from(init_path, train, use_map=''):
     state = torch.load(init_path, map_location='cpu', weights_only=True)['model_state']
     source = {k: v for k, v in state.items() if k != EMBEDDINGS}
     source_dataset = yaml.safe_load((Path(init_path).parents[1] / 'args.yaml').read_text())['dataset']
@@ -70,7 +70,8 @@ def train_from(init_path, train, use_map=False):
                         f'the other {target[INPUT].shape[1] - len(columns)} keep their own initial value')
             if use_map:
                 embeddings, record = map_embeddings(Path('data') / f'{source_dataset}.npz', Path('data') / f'{dataset.name}.npz',
-                                                    state[EMBEDDINGS].numpy(), state_handler.checkpoint_dir)
+                                                    state[EMBEDDINGS].numpy(), state_handler.checkpoint_dir,
+                                                    shuffle_seed=0 if use_map == 'shuffle' else None)
                 if embeddings.shape != tuple(target[EMBEDDINGS].shape):
                     raise ValueError(f'mapped embeddings {embeddings.shape} do not fit {tuple(target[EMBEDDINGS].shape)}')
                 weights[EMBEDDINGS] = torch.from_numpy(embeddings)
@@ -80,7 +81,7 @@ def train_from(init_path, train, use_map=False):
             from_source += weights[INPUT].shape[0] * len(columns) if INPUT in reshaped else 0
             print(f'warm start from {init_path} ({source_dataset}): {len(weights)} tensors, '
                   f'{from_source} weights from the source{note}; '
-                  f'{EMBEDDINGS}: {"from the map" if use_map else "keeps its own initial value"} '
+                  f'{EMBEDDINGS}: {"keeps its own initial value" if not use_map else "from the map, rows permuted" if use_map == "shuffle" else "from the map"} '
                   f'({target[EMBEDDINGS].numel()} weights)', flush=True)
         return train(model, *args, dataset=dataset, state_handler=state_handler, **kwargs)
 
@@ -92,5 +93,8 @@ if __name__ == '__main__':
     if separator != '--':
         sys.exit('usage: citytransfer_warm.py INIT -- <arguments of run_single_experiment.py>')
     sys.argv = ['run_single_experiment.py', *release_args]
-    rse.train = train_from(init_path, rse.train, use_map=os.environ.get('MAP') == '1')
+    use_map = os.environ.get('MAP', '0')
+    if use_map not in ('0', '1', 'shuffle'):
+        sys.exit(f'MAP must be 0, 1 or shuffle, not {use_map}')
+    rse.train = train_from(init_path, rse.train, use_map='' if use_map == '0' else use_map)
     rse.main()

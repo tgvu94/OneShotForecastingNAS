@@ -82,7 +82,7 @@ def fit_map(x, y, seed=0):
     return lambda z: ((z - mean_x) / sd_x) @ weights + mean_y, best, scores
 
 
-def map_embeddings(source_npz, target_npz, source_embeddings, out_dir):
+def map_embeddings(source_npz, target_npz, source_embeddings, out_dir, shuffle_seed=None):
     t0 = time.perf_counter()
     static_s, stats_s, profile_s, names_s = descriptors(source_npz)
     t1 = time.perf_counter()
@@ -95,11 +95,15 @@ def map_embeddings(source_npz, target_npz, source_embeddings, out_dir):
     predict, penalty, scores = fit_map(np.hstack([static_s, stats_s, profile_s]), source_embeddings.astype(np.float64))
     t3 = time.perf_counter()
     embeddings = predict(np.hstack([static_t, stats_t, profile_t])).astype(np.float32)
+    if shuffle_seed is not None:
+        embeddings = embeddings[np.random.default_rng(shuffle_seed).permutation(len(embeddings))]
     t4 = time.perf_counter()
     record = {'source_npz': str(source_npz), 'target_npz': str(target_npz),
               'descriptor_width': static_s.shape[1] + stats_s.shape[1] + profile_s.shape[1],
               'shift_hours': int(shift), 'penalty_per_segment': penalty, 'cv_r2': {str(c): s for c, s in scores.items()},
               'embedding_sd_source': float(source_embeddings.std()), 'embedding_sd_mapped': float(embeddings.std()),
+              'embedding_sd_mapped_of_mean': float(embeddings.mean(0).std()),
+              'embedding_sd_mapped_within': float((embeddings - embeddings.mean(0)).std()), 'shuffle_seed': shuffle_seed,
               'seconds_source': (t1 - t0) + (t3 - t2), 'seconds_at_city': (t2 - t1) + (t4 - t3)}
     (Path(out_dir) / 'map.json').write_text(json.dumps(record, indent=1) + '\n')
     return embeddings, record

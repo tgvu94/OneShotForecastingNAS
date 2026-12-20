@@ -39,6 +39,18 @@ def warm_reading(root, seed, runs, scratch, warm):
             'no_harm': run['val_best'] <= target, 'complete': 'test' in run}
 
 
+def control_reading(root, seed):
+    curves = {n: sorted(history(root / f'{n}_s{seed}'), key=lambda h: h['step'])[1:5] for n in ('R_warm', 'R_map', 'R_shuf')}
+    if any(len(c) < 4 for c in curves.values()):
+        return None
+    gain = {n: sum(w['validation_metric'] - x['validation_metric'] for w, x in zip(curves['R_warm'], curves[n])) / 4
+            for n in ('R_map', 'R_shuf')}
+    share = gain['R_shuf'] / gain['R_map']
+    return {'passes': {n: [(h['step'], h['validation_metric']) for h in c] for n, c in curves.items()},
+            'gain_map': gain['R_map'], 'gain_shuf': gain['R_shuf'], 'share': share,
+            'verdict': 'distribution' if share >= 0.75 else 'link' if share <= 0.25 else 'both'}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--root', default='results/citytransfer/l_speed')
@@ -46,7 +58,7 @@ def main():
     p.add_argument('--seed', type=int, default=1)
     a = p.parse_args()
     root = Path(a.root)
-    names = ('S', 'R', 'R_warm', 'S_warm', 'R_map')
+    names = ('S', 'R', 'R_warm', 'S_warm', 'R_map', 'R_shuf')
     runs = {n: read_run(root / f'{n}_s{a.seed}') for n in names if (root / f'{n}_s{a.seed}').exists()}
     out = {'root': a.root, 'seed': a.seed, 'runs': runs}
     s, r = runs.get('S'), runs.get('R')
@@ -71,6 +83,10 @@ def main():
             s_map, s_w = mapped['saving'], warm_r['saving'] or 0.0
             passes = s_map is not None and s_map >= 0.5 and s_map >= s_w + 0.2 and mapped['no_harm']
             out['line_M'] = dict(mapped, saving_warm=warm_r['saving'], verdict='pass' if passes else 'stop')
+        if 'R_shuf' in runs and warm_r and mapped:
+            control = control_reading(root, a.seed)
+            if control:
+                out['line_P'] = dict(control, shuffled=warm_reading(root, a.seed, runs, 'R', 'R_shuf'))
     compare = root.parent / 'compare'
     compare.mkdir(parents=True, exist_ok=True)
     (compare / f'LINES_{a.target}_s{a.seed}.json').write_text(json.dumps(out, indent=1) + '\n')
