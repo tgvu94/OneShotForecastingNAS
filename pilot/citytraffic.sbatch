@@ -5,7 +5,7 @@
 # l_speed or l_volume.  SEED (default 1), BUDGET (hours of the wall-clock budget of the release, default 12), CKPT (steps between
 # two saves of the state, default 1000).  The run folder is $ROOT/${ARM}_s$SEED, or $ROOT/${ARM}_${TAG}_s$SEED with TAG.
 # INIT is the best.pt of a run at another city: pilot/citytransfer_warm.py starts the run from its weights except the node
-# embeddings (Survey/experiments/citytransfer-plan.md); with MAP=1 the node embeddings come from pilot/citytransfer_map.py; MAP=shuffle permutes their rows over the segments.
+# embeddings (Survey/experiments/citytransfer-plan.md); with MAP=1 the node embeddings come from pilot/citytransfer_map.py; MAP=shuffle permutes their rows over the segments; MAP=zero starts them at zero (Survey/experiments/embedstart-plan.md).
 # VAL sets --validation_interval_seconds (the preset has 3600).
 # --nirvana with LOCAL=1 makes the release save its state to the run folder and load it at the next start, so a run of 12 hours
 # continues in a second job; the time between the last save and the end of a job is lost and is not charged to the budget.
