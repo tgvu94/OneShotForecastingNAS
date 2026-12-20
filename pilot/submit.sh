@@ -101,7 +101,7 @@
 #                                                          JOB_NAME and TIME override; needs ~/chronos3-venv; ROOT and DATASET are unused
 #   STEP=check pilot/submit.sh fmyearly                 -> a frozen foundation model in place of the yearly re-fit (pilot/fmyearly.sbatch,
 #                                                          Survey/experiments/fmyearly-plan.md): STEP is a space list of check, refit (LABELS),
-#                                                          zero (DISTRICTS), table, stidcheck, stid (DISTRICTS, LENGTHS, SEEDS) and longtable;
+#                                                          zero (DISTRICTS), table, stidcheck, stid (DISTRICTS, LENGTHS, SEEDS, HISTORY) and longtable;
 #                                                          JOB_NAME and TIME override; needs ~/chronos3-venv and pilot/fmyearly_setup.sh
 #   STEP=check pilot/submit.sh crossdistill             -> one small model for many cities (pilot/crossdistill.sbatch, Survey/experiments/crossdistill-plan.md):
 #                                                          STEP is a space list of check, bars, label, teacher and distill; JOB_NAME and TIME
@@ -256,7 +256,7 @@ case "$mode" in
   fmcross) name=${JOB_NAME:-fc_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmroute_cross_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmroute_cross.sbatch ;;   # DATASETS, DAYS, SEEDS and SEED: ALL carries them
   fmtune)  name=${JOB_NAME:-ft_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmtune_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmtune.sbatch ;;   # ARM, PAIRS, RATES, TARGETS and SEEDS: ALL carries them
   fmshort) name=${JOB_NAME:-fh_${STEP:?STEP is required}}; extra=(--time=${TIME:-04:00:00} --output="$NAS_ROOT/logs/fmshort_${JOB_NAME:-$STEP}_%j.log"); script=pilot/fmshort.sbatch ;;   # PARTS, ARM, PAIRS, RATES, TARGETS and SEEDS: ALL carries them
-  fmyearly) : "${STEP:?STEP is required}"; name=${JOB_NAME:-fy_${STEP// /_}}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmyearly_${JOB_NAME:-${STEP// /_}}_%j.log"); script=pilot/fmyearly.sbatch ;;   # LABELS, DISTRICTS, LENGTHS and SEEDS: ALL carries them
+  fmyearly) : "${STEP:?STEP is required}"; name=${JOB_NAME:-fy_${STEP// /_}}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/fmyearly_${JOB_NAME:-${STEP// /_}}_%j.log"); script=pilot/fmyearly.sbatch ;;   # LABELS, DISTRICTS, LENGTHS, SEEDS and HISTORY: ALL carries them
   ctxwriter) : "${STEP:?STEP is required}"; : "${PERIODS:?PERIODS is required}"; name=${JOB_NAME:-cw}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/ctxwriter_${name}_%j.log"); script=pilot/ctxwriter.sbatch ;;   # STEP and PERIODS are space lists: ALL carries them
   learnedborrow) name=${JOB_NAME:-learnedborrow}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/learnedborrow_${name}_%j.log"); script=pilot/learnedborrow.sbatch; : "${STEP:?STEP is required}" ;;   # STEP is a space list: ALL carries it
   crossdistill) name=${JOB_NAME:-cd_${STEP:?STEP is required}}; extra=(--time=${TIME:-06:00:00} --output="$NAS_ROOT/logs/crossdistill_${name}_%j.log"); script=pilot/crossdistill.sbatch ;;   # STEP is a space list: ALL carries it
