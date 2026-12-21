@@ -4,6 +4,7 @@
   python -m pilot.fmcontext_read table  --portion test --single fit --zero local     the lines A, B and C
   python -m pilot.fmcontext_read second --portion test           the lines A2, B2, G2 and G2-16 with TiRex-2-g
   python -m pilot.fmcontext_read outside                         the lines B3, G3 and G3-16 on METR-LA, Chengdu and Shenzhen
+  python -m pilot.fmcontext_read mix                             line X: `fit` against the mix of the donor forecasts (`weekold`)
   python -m pilot.fmcontext_read repeat                          K1: the runs against the stored study newsensor_guard
   python -m pilot.fmcontext_read whole --run DIR --bundle B.npz  K2: a run with every window written against its metrics file
 
@@ -409,6 +410,82 @@ def outside(opt):
     print('\n'.join(lines))
 
 
+def mix(opt):
+    """The arm `mix`: the forecasts of the donors (cell `weekold`) with the donors, the scales and the weights of `fit`."""
+    from pilot.fmcontext import CONTEXT, borrowed, period
+    torch.set_num_threads(opt.threads)
+    show = lambda r: '%s (%s)' % (fmt(r['mean']), fmt(r['lower']))
+    result = dict(stride=opt.stride, portions={})
+    for portion, hs in (('test', (16, 64, 256)), ('val', (64,))):
+        for name in opt.periods:
+            P = period(name, 'cpu')
+            index, truth, ours, runs = load(name, portion, opt.stride)
+            assert np.array_equal(index, np.arange(len(index)) * opt.stride)
+            d, y = name.split(':')
+            old = np.load(REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, opt.stride)) / 'weekold.npy').astype(np.float64)
+            day = np.minimum(index // DAY, index.max() // DAY - 1)
+            same = [sums(r['same'], truth) for r in runs]
+            base = statistics.mean(mae(s) for s in same)
+            rules = {a: [sums(r[a], truth) for r in runs] for a in runs[0] if a.startswith('c256_') and a.split('_')[1] in RULES}
+            best = min(rules, key=lambda a: statistics.mean(mae(s) for s in rules[a]))
+            O, counts = {}, {}
+            for h in hs:
+                key, c = 'h%d_fit' % h, h + 35
+                f, none, blind = np.empty_like(ours[key]), 0, 0
+                for n, i in enumerate(index):
+                    e = P.end(portion, int(i))
+                    own = P.series[e - c:e][:, P.U]
+                    donors, factor, weights = borrowed(P, own, P.series[e - CONTEXT:e][:, P.K], 'fit', None)
+                    total = weights.sum(1).numpy()
+                    f[n] = np.einsum('ud,udk->uk', (weights * factor).numpy(), old[n][donors.numpy()]) / np.where(total > 0, total, 1.)[:, None]
+                    empty = total <= 0
+                    f[n, empty] = ours[key][n, empty]
+                    none, blind = none + int(empty.sum()), blind + int((torch.isfinite(own).sum(0) < 3).sum())
+                O[key], O['h%d_mix' % h] = sums(ours[key], truth), sums(f, truth)
+                counts[h] = dict(no_candidate=none, fewer_than_3_rows=blind, sensor_windows=int(f.shape[0] * f.shape[1]))
+
+            def days(a, b):
+                return interval([(mae(O[a], day == v) - mae(O[b], day == v)) / statistics.mean(mae(s, day == v) for s in same) for v in np.unique(day)])
+
+            row = dict(same_mae=base, best256=best, counts=counts, ratio={a: mae(s) / base for a, s in O.items()})
+            row['ratio'][best] = statistics.mean(mae(s) for s in rules[best]) / base
+            for h in hs:
+                row['mix - fit %d' % h] = days('h%d_mix' % h, 'h%d_fit' % h)
+                row['fit - mix %d' % h] = days('h%d_fit' % h, 'h%d_mix' % h)
+            row['R(256) - mix 64'] = interval([(mae(rules[best][k]) - mae(O['h64_mix'])) / mae(same[k]) for k in range(len(runs))])
+            row['R(256) - fit 64'] = interval([(mae(rules[best][k]) - mae(O['h64_fit'])) / mae(same[k]) for k in range(len(runs))])
+            result['portions'].setdefault(portion, {})[name] = row
+            print(portion, name, json.dumps({k: v for k, v in row.items() if k != 'ratio'}, default=float), flush=True)
+    lines = ['# The borrowed context against a mix of the donor forecasts', '',
+             'Measure: the MAE over steps 1 to 12 at the new sensors as a ratio to `same`, on one window of %d. `mix` combines the forecasts of '
+             'Chronos-2 at the donors (cell `weekold`) with the donors, the scales and the weights of `fit` at the same history. '
+             'A difference is the error of the first arm minus the error of the second, in units of `same`: mean (lower end of the one-sided 95 %% interval).' % opt.stride, '']
+    for portion in ('test', 'val'):
+        R = result['portions'][portion]
+        P = list(R)
+        lines += ['## %s portion' % dict(val='Validation', test='Test')[portion], '', '| Row | %s |' % ' | '.join(P), '|---|' + '---|' * len(P)]
+        for a in sorted(R[P[0]]['ratio']):
+            if all(a in R[p]['ratio'] for p in P):
+                lines.append('| ratio `%s` | %s |' % (a, ' | '.join(fmt(R[p]['ratio'][a]) for p in P)))
+        lines.append('| R(256) | %s |' % ' | '.join('`%s` %s' % (R[p]['best256'], fmt(R[p]['ratio'][R[p]['best256']])) for p in P))
+        for k in [k for k in R[P[0]] if ' - ' in k]:
+            lines.append('| %s%s | %s |' % (k, ', pairs are the seeds' if k.startswith('R(') else ', pairs are the days', ' | '.join(show(R[p][k]) for p in P)))
+        for h in R[P[0]]['counts']:
+            lines.append('| sensor-windows at %d: no valid candidate, fewer than 3 own rows, all | %s |' % (h, ' | '.join(
+                '%(no_candidate)d, %(fewer_than_3_rows)d, %(sensor_windows)d' % R[p]['counts'][h] for p in P)))
+        lines.append('')
+    R = result['portions']['test']
+    win = sum(R[p]['mix - fit 64']['mean'] > 0 and R[p]['mix - fit 64']['lower'] > 0 for p in R)
+    loss = sum(R[p]['fit - mix 64']['mean'] > 0 and R[p]['fit - mix 64']['lower'] > 0 for p in R)
+    verdict = 'X passes: the context adds to the mix' if win >= 3 else 'X fails: the mix is better' if loss >= 3 else 'X fails: the two are level'
+    result['verdict'] = dict(context_better=win, mix_better=loss, text=verdict)
+    lines += ['## Line X', '', 'M(64) is better than `mix` at 64 windows at %d of %d periods; `mix` is better than M(64) at %d. **%s.**' % (win, len(R), loss, verdict)]
+    out = REPO / 'results' / 'fmcontext' / 'compare'
+    (out / 'mix_lines.md').write_text('\n'.join(lines) + '\n')
+    (out / 'mix_lines.json').write_text(json.dumps(result, indent=1, default=float) + '\n')
+    print('\n'.join(lines))
+
+
 def metrics(folder):
     return {(r['portion'], r['cohort'], r['arm']): (r['calibrated']['H12_MAE'], r['calibrated']['valid_targets']) for r in map(json.loads, (folder / 'e3_metrics.jsonl').read_text().splitlines())}
 
@@ -460,6 +537,10 @@ def main():
     p = sub.add_parser('outside')
     p.add_argument('--stride', type=int, default=8)
     p.add_argument('--datasets', nargs='+', default=('metrla', 'chengdu', 'shenzhen'))
+    p = sub.add_parser('mix')
+    p.add_argument('--stride', type=int, default=8)
+    p.add_argument('--periods', nargs='+', default=PERIODS)
+    p.add_argument('--threads', type=int, default=8)
     p = sub.add_parser('repeat')
     p.add_argument('--periods', nargs='+', default=PERIODS)
     p = sub.add_parser('whole')
@@ -467,7 +548,7 @@ def main():
     p.add_argument('--bundle', required=True)
     opt = ap.parse_args()
     with torch.no_grad():
-        dict(table=table, second=second, outside=outside, repeat=repeat, whole=whole)[opt.mode](opt)
+        dict(table=table, second=second, outside=outside, mix=mix, repeat=repeat, whole=whole)[opt.mode](opt)
 
 
 if __name__ == '__main__':

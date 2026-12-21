@@ -151,24 +151,12 @@ def combination(own, donors, scale, error):
     return cand, weights.masked_fill(~ok.any(1, keepdim=True), 0.)           # no valid candidate: the simplex step returns rounding noise
 
 
-def contexts(P, portion, i, cell, rng):
-    """The input of Chronos-2 at one window: [sensors, variates, rows]; the first variate is the sensor that is forecast."""
-    e = P.end(portion, i)
-    if cell in ('week', 'weekold'):
-        return P.series[e - CONTEXT:e][:, P.K if cell == 'weekold' else P.U].T[:, None]
-    h, arm = cell[1:].split('_', 1)
-    c = STEPS if h == '0' else int(h) + 35
-    own = P.series[e - c:e][:, P.U]
-    if arm == 'short':
-        return own.T[:, None]
+def borrowed(P, own, week, arm, rng):
+    """The donors of an arm that borrows rows: positions inside K, scales and weights, each [new sensors, donors]."""
+    c = len(own)
     blind = torch.isfinite(own).sum(0) < 3
-    if arm in ('retr', 'raefcode'):
-        return retrieved(P, own, blind, released=arm == 'raefcode')
-    week = P.series[e - CONTEXT:e][:, P.K]
     usable = torch.isfinite(week).double().mean(0) >= .9
     scale, error = scaled_error(own, week[-c:], usable)
-    if arm in ('cguard', 'cgridge'):
-        return rebuilt(P, own, week, error, blind, arm)
     base = arm.removesuffix('_group')
     if base == 'local':
         keep = torch.zeros_like(error, dtype=torch.bool).scatter_(1, P.by_distance, True)
@@ -188,6 +176,27 @@ def contexts(P, portion, i, cell, rng):
         donors[blind, :DONORS], factor[blind] = near, 1.
         weights[blind] = 0.
         weights[blind, :DONORS] = 1.
+    return donors, factor, weights
+
+
+def contexts(P, portion, i, cell, rng):
+    """The input of Chronos-2 at one window: [sensors, variates, rows]; the first variate is the sensor that is forecast."""
+    e = P.end(portion, i)
+    if cell in ('week', 'weekold'):
+        return P.series[e - CONTEXT:e][:, P.K if cell == 'weekold' else P.U].T[:, None]
+    h, arm = cell[1:].split('_', 1)
+    c = STEPS if h == '0' else int(h) + 35
+    own = P.series[e - c:e][:, P.U]
+    if arm == 'short':
+        return own.T[:, None]
+    blind = torch.isfinite(own).sum(0) < 3
+    if arm in ('retr', 'raefcode'):
+        return retrieved(P, own, blind, released=arm == 'raefcode')
+    week = P.series[e - CONTEXT:e][:, P.K]
+    if arm in ('cguard', 'cgridge'):
+        usable = torch.isfinite(week).double().mean(0) >= .9
+        return rebuilt(P, own, week, scaled_error(own, week[-c:], usable)[1], blind, arm)
+    donors, factor, weights = borrowed(P, own, week, arm, rng)
     record = week.T[donors] * factor[:, :, None]
     seen = torch.isfinite(record).double() * weights[:, :, None]
     filled = (zero(record) * weights[:, :, None]).sum(1) / seen.sum(1)
