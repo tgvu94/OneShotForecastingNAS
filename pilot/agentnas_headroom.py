@@ -14,6 +14,7 @@ from pathlib import Path
 
 PUBLISHED = {"pems08": {"stid": 14.20, "staeformer": 13.46}}
 SEEDS = (0, 1, 2)
+FINALS = 8
 
 
 def seeds_of(root, model, fraction, key):
@@ -42,6 +43,7 @@ def refinement(root):
 def table(root, city):
     state = refinement(root)
     evaluations = [e for e in state.get("planner_state", {}).get("evaluations", []) if e["status"] == "success"]
+    trained = state.get("val_final_results", [])
     lines = [f"# Line H for AgentNAS under `{root}`", "",
              "MAE in the unit of the task, lower is better.  A seed spread is a pooled standard deviation over seeds "
              + ", ".join(map(str, SEEDS)) + ".", ""]
@@ -61,10 +63,10 @@ def table(root, city):
             lines.append(f"| {e['arch_id']} | {e['metric']:.4f} | " + " | ".join(cells) + " |")
         if all(len(g) == len(SEEDS) for g in groups.values()) and len(groups) == 5:
             sigma = pooled(list(groups.values()))
-            if state.get("phase") == "completed":
+            if trained:
                 part1 = "passes" if median - best > 2 * sigma else "fails"
             lines += ["", f"σ_proxy = {sigma:.4f}.  Median minus lowest = {median - best:.4f} = {(median - best) / sigma:.1f} σ_proxy.  "
-                      + (f"**Part 1 {part1}** (the line is 2 σ_proxy)." if part1 != "pending" else "The run is not complete, so part 1 is not read.")]
+                      + (f"**Part 1 {part1}** (the line is 2 σ_proxy)." if part1 != "pending" else "The loop of the run is not closed, so part 1 is not read.")]
         else:
             todo.append("FRACTION=0.3 MODELS=\"" + " ".join(first) + "\"")
     else:
@@ -72,8 +74,10 @@ def table(root, city):
 
     lines += ["", "## Part 2: the chosen architecture against the hand designs", ""]
     part2 = "pending"
-    finals = [r for r in state.get("val_final_results", []) if r["status"] == "success"]
-    chosen = min(finals, key=lambda r: r["val_final_metric"])["arch_id"] if state.get("phase") == "completed" and finals else None
+    finals = [r for r in trained if r["status"] == "success"]
+    top = [e["arch_id"] for e in sorted(evaluations, key=lambda e: e["metric"])[:FINALS]]
+    complete = bool(finals) and {r["arch_id"] for r in trained} >= set(top)
+    chosen = min(finals, key=lambda r: r["val_final_metric"])["arch_id"] if complete else None
     rows = {m: seeds_of(root, m, 1, "test") for m in (["stid", "staeformer"] + ([chosen] if chosen else []))}
     published = PUBLISHED.get(city, {})
     lines += ["| Model | " + " | ".join(f"Seed {s}" for s in SEEDS) + " | Mean test MAE | Published | Difference |", "|---|---|---|---|---|---|---|"]
@@ -85,7 +89,7 @@ def table(root, city):
         lines.append(f"| {model} | " + " | ".join(cells)
                      + f" | {'pending' if mean is None else format(mean, '.3f')} | {reference or ''} | {difference} |")
     if chosen is None:
-        lines += ["", "The run did not choose an architecture yet (the final trainings are not complete)."]
+        lines += ["", "The run did not choose an architecture yet (the full trainings on the train part are not complete)."]
     elif all(len(v) == len(SEEDS) for v in rows.values()):
         sigma = pooled(list(rows.values()))
         means = {m: statistics.mean(v) for m, v in rows.items()}
@@ -103,7 +107,7 @@ def table(root, city):
         lines += ["", "## The final trainings of the run (seed of the run; not a gate)", "",
                   "| Architecture | Proxy validation MAE | Validation MAE of the full training | Test MAE, train and validation parts, last weights |", "|---|---|---|---|"]
         for r in sorted(finals, key=lambda r: r["val_final_metric"]):
-            test = f"{tests[r['arch_id']]:.3f}" if r["arch_id"] in tests else "pending"
+            test = f"{tests[r['arch_id']]:.3f}" if r["arch_id"] in tests else "not run"
             lines.append(f"| {r['arch_id']} | {r['proxy_metric']:.4f} | {r['val_final_metric']:.4f} | {test} |")
 
     verdict = "passes" if (part1, part2) == ("passes", "passes") else "fails" if "fails" in (part1, part2) and "pending" not in (part1, part2) else "is not read yet"
