@@ -417,54 +417,54 @@ def mix(opt):
     device = torch.device(opt.device)
     show = lambda r: '%s (%s)' % (fmt(r['mean']), fmt(r['lower']))
     result = dict(stride=opt.stride, portions={})
-    for portion, hs in (('test', (16, 64, 256)), ('val', (64,))):
-        for name in opt.periods:
-            P = period(name, device)
-            index, truth, ours, runs = load(name, portion, opt.stride)
-            assert np.array_equal(index, np.arange(len(index)) * opt.stride)
-            d, y = name.split(':')
-            old = np.load(REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, opt.stride)) / 'weekold.npy').astype(np.float64)
-            pick = slice(None, None, opt.every)
-            index, truth, old = index[pick], truth[pick], old[pick]
-            ours, runs = {k: v[pick] for k, v in ours.items()}, [{k: v[pick] for k, v in r.items()} for r in runs]
-            day = np.minimum(index // DAY, index.max() // DAY - 1)
-            same = [sums(r['same'], truth) for r in runs]
-            base = statistics.mean(mae(s) for s in same)
-            rules = {a: [sums(r[a], truth) for r in runs] for a in runs[0] if a.startswith('c256_') and a.split('_')[1] in RULES}
-            best = min(rules, key=lambda a: statistics.mean(mae(s) for s in rules[a]))
-            O, counts = {}, {}
-            for h in hs:
-                key, c = 'h%d_fit' % h, h + 35
-                f, none, blind = np.empty_like(ours[key]), 0, 0
-                for n, i in enumerate(index):
-                    e = P.end(portion, int(i))
-                    own = P.series[e - c:e][:, P.U]
-                    donors, factor, weights = borrowed(P, own, P.series[e - CONTEXT:e][:, P.K], 'fit', None)
-                    total = weights.sum(1).cpu().numpy()
-                    f[n] = np.einsum('ud,udk->uk', (weights * factor).cpu().numpy(), old[n][donors.cpu().numpy()]) / np.where(total > 0, total, 1.)[:, None]
-                    empty = total <= 0
-                    f[n, empty] = ours[key][n, empty]
-                    none, blind = none + int(empty.sum()), blind + int((torch.isfinite(own).sum(0) < 3).sum())
-                O[key], O['h%d_mix' % h] = sums(ours[key], truth), sums(f, truth)
-                counts[h] = dict(no_candidate=none, fewer_than_3_rows=blind, sensor_windows=int(f.shape[0] * f.shape[1]))
+    portion, hs = 'test', (16, 64, 256)
+    for name in opt.periods:
+        P = period(name, device)
+        index, truth, ours, runs = load(name, portion, opt.stride)
+        assert np.array_equal(index, np.arange(len(index)) * opt.stride)
+        d, y = name.split(':')
+        old = np.load(REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, opt.stride)) / 'weekold.npy').astype(np.float64)
+        pick = slice(None, None, opt.every)
+        index, truth, old = index[pick], truth[pick], old[pick]
+        ours, runs = {k: v[pick] for k, v in ours.items()}, [{k: v[pick] for k, v in r.items()} for r in runs]
+        day = np.minimum(index // DAY, index.max() // DAY - 1)
+        same = [sums(r['same'], truth) for r in runs]
+        base = statistics.mean(mae(s) for s in same)
+        rules = {a: [sums(r[a], truth) for r in runs] for a in runs[0] if a.startswith('c256_') and a.split('_')[1] in RULES}
+        best = min(rules, key=lambda a: statistics.mean(mae(s) for s in rules[a]))
+        O, counts = {}, {}
+        for h in hs:
+            key, c = 'h%d_fit' % h, h + 35
+            f, none, blind = np.empty_like(ours[key]), 0, 0
+            for n, i in enumerate(index):
+                e = P.end(portion, int(i))
+                own = P.series[e - c:e][:, P.U]
+                donors, factor, weights = borrowed(P, own, P.series[e - CONTEXT:e][:, P.K], 'fit', None)
+                total = weights.sum(1).cpu().numpy()
+                f[n] = np.einsum('ud,udk->uk', (weights * factor).cpu().numpy(), old[n][donors.cpu().numpy()]) / np.where(total > 0, total, 1.)[:, None]
+                empty = total <= 0
+                f[n, empty] = ours[key][n, empty]
+                none, blind = none + int(empty.sum()), blind + int((torch.isfinite(own).sum(0) < 3).sum())
+            O[key], O['h%d_mix' % h] = sums(ours[key], truth), sums(f, truth)
+            counts[h] = dict(no_candidate=none, fewer_than_3_rows=blind, sensor_windows=int(f.shape[0] * f.shape[1]))
 
-            def days(a, b):
-                return interval([(mae(O[a], day == v) - mae(O[b], day == v)) / statistics.mean(mae(s, day == v) for s in same) for v in np.unique(day)])
+        def days(a, b):
+            return interval([(mae(O[a], day == v) - mae(O[b], day == v)) / statistics.mean(mae(s, day == v) for s in same) for v in np.unique(day)])
 
-            row = dict(same_mae=base, best256=best, counts=counts, ratio={a: mae(s) / base for a, s in O.items()})
-            row['ratio'][best] = statistics.mean(mae(s) for s in rules[best]) / base
-            for h in hs:
-                row['mix - fit %d' % h] = days('h%d_mix' % h, 'h%d_fit' % h)
-                row['fit - mix %d' % h] = days('h%d_fit' % h, 'h%d_mix' % h)
-            row['R(256) - mix 64'] = interval([(mae(rules[best][k]) - mae(O['h64_mix'])) / mae(same[k]) for k in range(len(runs))])
-            row['R(256) - fit 64'] = interval([(mae(rules[best][k]) - mae(O['h64_fit'])) / mae(same[k]) for k in range(len(runs))])
-            result['portions'].setdefault(portion, {})[name] = row
-            print(portion, name, json.dumps({k: v for k, v in row.items() if k != 'ratio'}, default=float), flush=True)
+        row = dict(same_mae=base, best256=best, counts=counts, ratio={a: mae(s) / base for a, s in O.items()})
+        row['ratio'][best] = statistics.mean(mae(s) for s in rules[best]) / base
+        for h in hs:
+            row['mix - fit %d' % h] = days('h%d_mix' % h, 'h%d_fit' % h)
+            row['fit - mix %d' % h] = days('h%d_fit' % h, 'h%d_mix' % h)
+        row['R(256) - mix 64'] = interval([(mae(rules[best][k]) - mae(O['h64_mix'])) / mae(same[k]) for k in range(len(runs))])
+        row['R(256) - fit 64'] = interval([(mae(rules[best][k]) - mae(O['h64_fit'])) / mae(same[k]) for k in range(len(runs))])
+        result['portions'].setdefault(portion, {})[name] = row
+        print(portion, name, json.dumps({k: v for k, v in row.items() if k != 'ratio'}, default=float), flush=True)
     lines = ['# The borrowed context against a mix of the donor forecasts', '',
              'Measure: the MAE over steps 1 to 12 at the new sensors as a ratio to `same`, on one window of %d. `mix` combines the forecasts of '
              'Chronos-2 at the donors (cell `weekold`) with the donors, the scales and the weights of `fit` at the same history. '
              'A difference is the error of the first arm minus the error of the second, in units of `same`: mean (lower end of the one-sided 95 %% interval).' % opt.stride, '']
-    for portion in ('test', 'val'):
+    for portion in result['portions']:
         R = result['portions'][portion]
         P = list(R)
         lines += ['## %s portion' % dict(val='Validation', test='Test')[portion], '', '| Row | %s |' % ' | '.join(P), '|---|' + '---|' * len(P)]
