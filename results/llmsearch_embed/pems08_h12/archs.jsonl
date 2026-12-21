@@ -1,0 +1,8 @@
+{"arch_id": "ists_112121", "genotype": {"space": "ists_v1", "cells": ["STT", "STT", "TTS", "STT", "TTS", "STT"], "embed": "autost", "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_112121_lookup", "genotype": {"space": "ists_v1", "cells": ["STT", "STT", "TTS", "STT", "TTS", "STT"], "embed": "lookup", "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_120221", "genotype": {"space": "ists_v1", "cells": ["STT", "TTS", "STP", "TTS", "TTS", "STT"], "embed": "autost", "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_120221_lookup", "genotype": {"space": "ists_v1", "cells": ["STT", "TTS", "STP", "TTS", "TTS", "STT"], "embed": "lookup", "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_001112", "genotype": {"space": "ists_v1", "cells": ["STP", "STP", "STT", "STT", "STT", "TTS"], "embed": "autost", "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_001112_lookup", "genotype": {"space": "ists_v1", "cells": ["STP", "STP", "STT", "STT", "STT", "TTS"], "embed": "lookup", "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_100211", "genotype": {"space": "ists_v1", "cells": ["STT", "STP", "STP", "TTS", "STT", "STT"], "embed": "autost", "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_100211_lookup", "genotype": {"space": "ists_v1", "cells": ["STT", "STP", "STP", "TTS", "STT", "STT"], "embed": "lookup", "clock": "true", "head": "mae", "graph": {"order": 2}}}

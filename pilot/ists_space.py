@@ -19,6 +19,7 @@ from pilot.paths import Root
 
 SPACE = "ists_v1"
 OPS = ("STP", "STT", "TTS")
+EMBEDS = ("autost", "lookup")
 EDGES = ((0, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 3))
 SIZES = {"hidden": 64, "attn_dim": 64, "heads": 8, "ffn": 64, "order": 2, "dropout": 0.1, "adaptive_dim": 10}
 
@@ -79,17 +80,42 @@ class Cell(nn.Module):
         return self.n2(x + self.drop(self.ff(x)))
 
 
+class Embedding(nn.Module):
+    def __init__(self, kind: str, num_nodes: int, clock: str, d: int):
+        super().__init__()
+        assert kind in EMBEDS and (kind == "lookup" or clock == "true"), (kind, clock)
+        self.kind, self.clock = kind, clock
+        self.node = nn.Parameter(torch.empty(num_nodes, d)); nn.init.xavier_uniform_(self.node)
+        if kind == "autost":
+            self.value = nn.Conv1d(1, d, 3, padding=1, padding_mode="circular")
+            self.time = nn.Linear(3, d)
+            angle = torch.arange(IN_STEPS)[:, None] / 10000 ** (torch.arange(0, d, 2) / d)
+            self.register_buffer("position", torch.stack([angle.sin(), angle.cos()], dim=-1).flatten(1))
+        else:
+            self.value = nn.Linear(1, d)
+            self.position = nn.Parameter(torch.empty(IN_STEPS, d)); nn.init.xavier_uniform_(self.position)
+            self.tod, self.dow = nn.Embedding(N_TOD[clock], d), nn.Embedding(7, d)
+
+    def forward(self, values, feat):              # values [B, L, N], feat [B, L, F] -> [B, N, L, D]
+        B, L, N = values.shape
+        if self.kind == "autost":
+            v = self.value(values.transpose(1, 2).reshape(B * N, 1, L)).reshape(B, N, -1, L).transpose(2, 3)
+            # the loader gives more features after minute, hour and day of week; they count days from an unknown start date
+            t = self.time(feat[..., :3])
+        else:
+            v = self.value(values.transpose(1, 2).unsqueeze(-1))
+            tod, dow = clock_indices(feat, self.clock)
+            t = self.tod(tod) + self.dow(dow)
+        return v + self.position + self.node[:, None] + t[:, None]
+
+
 class ISTSBody(nn.Module):
-    def __init__(self, cells, num_nodes: int, horizon: int, clock: str, adjacency: np.ndarray, s: dict = SIZES):
+    def __init__(self, cells, embed: str, num_nodes: int, horizon: int, clock: str, adjacency: np.ndarray, s: dict = SIZES):
         super().__init__()
         assert len(cells) == len(EDGES) and all(c in OPS for c in cells), cells
         assert tuple(adjacency.shape) == (num_nodes, num_nodes), (adjacency.shape, num_nodes)
         d = s["hidden"]
-        self.clock = clock
-        self.value = nn.Linear(1, d)
-        self.position = nn.Parameter(torch.empty(IN_STEPS, d)); nn.init.xavier_uniform_(self.position)
-        self.node = nn.Parameter(torch.empty(num_nodes, d)); nn.init.xavier_uniform_(self.node)
-        self.tod, self.dow = nn.Embedding(N_TOD[clock], d), nn.Embedding(7, d)
+        self.embedding = Embedding(embed, num_nodes, clock, d)
         pack = adj_pack(np.asarray(adjacency, dtype=np.float32))
         self.register_buffer("fixed", torch.stack([pack["gcn"], pack["p_fwd"], pack["p_bwd"]]))
         self.e1 = nn.Parameter(torch.randn(num_nodes, s["adaptive_dim"]))
@@ -100,13 +126,11 @@ class ISTSBody(nn.Module):
         self.regression = nn.Linear(IN_STEPS * d, horizon)
 
     def forward(self, values, feat):              # values [B, L, N], feat [B, L, F]
-        tod, dow = clock_indices(feat, self.clock)
-        h = self.value(values.transpose(1, 2).unsqueeze(-1)) + self.position + self.node[:, None] + (self.tod(tod) + self.dow(dow))[:, None]
         supports = torch.cat([self.fixed, F.softmax(F.relu(self.e1 @ self.e2.T), dim=1)[None].to(self.fixed.dtype)])
-        states = [self.drop(h)]
+        states = [self.drop(self.embedding(values, feat))]
         for j in range(1, 4):
             states.append(sum(cell(states[i], supports) for (i, k), cell in zip(EDGES, self.cells) if k == j))
-        h = F.relu(self.hidden(F.relu(sum(states[1:]))))
+        h = F.relu(self.hidden(F.relu(states[3])))
         return self.regression(h.flatten(-2)).transpose(1, 2)                                # [B, H, N]
 
 
@@ -114,21 +138,22 @@ class ISTSNet(HandNet):
     def __init__(self, g: dict, dims: dict, adjacency: np.ndarray):
         nn.Module.__init__(self)
         self.num_nodes = int(dims["d_output"])
-        self.body = ISTSBody(g["cells"], self.num_nodes, int(dims["n_prediction_steps"]), g.get("clock", "true"), adjacency)
+        self.body = ISTSBody(g["cells"], g["embed"], self.num_nodes, int(dims["n_prediction_steps"]), g.get("clock", "true"), adjacency)
         self.head = MAEHead()
 
 
-def arch_id(cells) -> str:
-    return "ists_" + "".join(str(OPS.index(c)) for c in cells)
+def arch_id(cells, embed: str = "autost") -> str:
+    return "ists_" + "".join(str(OPS.index(c)) for c in cells) + ("" if embed == "autost" else f"_{embed}")
 
 
-def record(cells) -> dict:
-    return {"arch_id": arch_id(cells), "genotype": {"space": SPACE, "cells": list(cells), "clock": "true", "head": "mae",
-                                                     "graph": {"order": SIZES["order"]}}}
+def record(cells, embed: str = "autost") -> dict:
+    return {"arch_id": arch_id(cells, embed), "genotype": {"space": SPACE, "cells": list(cells), "embed": embed, "clock": "true",
+                                                            "head": "mae", "graph": {"order": SIZES["order"]}}}
 
 
-def sample(n: int, seed: int) -> list[dict]:
-    return [record(c) for c in random.Random(seed).sample(list(itertools.product(OPS, repeat=len(EDGES))), n)]
+def sample(n: int, seed: int, embeds=("autost",)) -> list[dict]:
+    drawn = random.Random(seed).sample(list(itertools.product(OPS, repeat=len(EDGES))), n)
+    return [record(c, e) for c in drawn for e in embeds]
 
 
 def _ok(flag, msg: str) -> bool:
@@ -148,15 +173,15 @@ def check() -> bool:
     ok = _ok(len({arch_id(c) for c in itertools.product(OPS, repeat=len(EDGES))}) == 729, "729 architectures with distinct ids")
     ok &= _ok(len({r["arch_id"] for r in drawn}) == 30 and drawn == sample(30, 0), "a sample of 30 has no repeat and is equal for an equal seed")
     params = {}
-    for cells in [(op,) * len(EDGES) for op in OPS] + [tuple(r["genotype"]["cells"]) for r in drawn[:3]]:
-        g, name = record(cells)["genotype"], arch_id(cells)
+    for cells, embed in [((op,) * len(EDGES), e) for e in EMBEDS for op in OPS] + [(tuple(r["genotype"]["cells"]), "autost") for r in drawn[:3]]:
+        g, name = record(cells, embed)["genotype"], arch_id(cells, embed)
         torch.manual_seed(1)
         net = ISTSNet(g, dims, A)
-        params[cells] = sum(p.numel() for p in net.parameters())
+        params[cells, embed] = sum(p.numel() for p in net.parameters())
         y = net(x)
         net.get_training_loss(target, y).backward()
         dead = [k for k, p in net.named_parameters() if p.grad is None or not bool(torch.isfinite(p.grad).all()) or float(p.grad.abs().sum()) == 0]
-        ok &= _ok(tuple(y.shape) == (batch, horizon, n) and bool(torch.isfinite(y).all()), f"{name}: output {tuple(y.shape)}, finite, {params[cells]} weights")
+        ok &= _ok(tuple(y.shape) == (batch, horizon, n) and bool(torch.isfinite(y).all()), f"{name}: output {tuple(y.shape)}, finite, {params[cells, embed]} weights")
         ok &= _ok(not dead, f"{name}: every weight tensor has a finite gradient that is not zero {dead[:4]}")
         torch.manual_seed(1)
         empty = ISTSNet(g, dims, np.zeros_like(A)).eval()
@@ -166,7 +191,7 @@ def check() -> bool:
             early[:, :-IN_STEPS] = 0
             ok &= _ok(bool(torch.equal(y0, net(early))), f"{name}: the output reads the last {IN_STEPS} steps only")
             ok &= _ok(float((y0 - empty(x)).abs().max()) > 1e-6, f"{name}: the output changes when the graph has no edge")
-    pure = [params[(op,) * len(EDGES)] for op in OPS]
+    pure = [params[(op,) * len(EDGES), "autost"] for op in OPS]
     ok &= _ok(pure[0] > pure[1] == pure[2], f"weights of the pure architectures: STP {pure[0]}, STT {pure[1]}, TTS {pure[2]}")
     return ok
 
@@ -177,6 +202,8 @@ def main():
     Root.add_args(ap)
     ap.add_argument("--n", type=int, default=30)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--first", type=int, default=None, help="keep the first k of the n drawn architectures")
+    ap.add_argument("--embeds", default="autost", help="comma list: one record for each embedding of each architecture")
     args = ap.parse_args()
     if args.step == "check":
         ok = check()
@@ -186,8 +213,10 @@ def main():
     if out.exists():
         sys.exit(f"refusing: {out} exists")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("".join(json.dumps(r) + "\n" for r in sample(args.n, args.seed)))
-    print(f"wrote {out}: {args.n} architectures, seed {args.seed}")
+    embeds = args.embeds.split(",")
+    records = sample(args.n, args.seed, embeds)[:(args.first or args.n) * len(embeds)]
+    out.write_text("".join(json.dumps(r) + "\n" for r in records))
+    print(f"wrote {out}: {len(records)} records, seed {args.seed}")
 
 
 if __name__ == "__main__":

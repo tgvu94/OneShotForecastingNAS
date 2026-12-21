@@ -305,7 +305,7 @@ def find_arch(arch_id_: str, archs_path: str | Path = "results/stzero/pems04_h12
 
 def summarize(g: dict) -> str:
     if g.get("space") == "ists_v1":
-        return f"ists cells={','.join(g['cells'])} clock={g.get('clock', 'true')} head={g['head']}"
+        return f"ists cells={','.join(g['cells'])} embed={g['embed']} clock={g.get('clock', 'true')} head={g['head']}"
     if g.get("hand_model"):
         return (f"hand_model={g['hand_model']} clock={g.get('clock', 'pipeline')} head={g['head']}"
                 + (f" receivers={g['spatial']['set']}" if g.get("spatial") else ""))
