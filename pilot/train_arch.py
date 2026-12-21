@@ -37,6 +37,7 @@ def parse_args(argv=None):
     ap.add_argument("--benchmark", default=None, help="default: the root's <dataset>_<horizon> benchmark")
     ap.add_argument("--adj", default=None, help="default: <root>/data/<dataset>_adj.npy")
     ap.add_argument("--batch-size", type=int, default=32)
+    ap.add_argument("--batch-size-test", type=int, default=128, help="evaluation batch; the forecasts do not depend on it")
     ap.add_argument("--num-workers", type=int, default=2)
     ap.add_argument("--out-root", default=None, help="default: <root>/train")
     ap.add_argument("--prune-ckpt", action="store_true", help="delete ckpt.pt once status is done")
@@ -282,7 +283,7 @@ def main(argv=None) -> int:
               f"{subset['train_windows']} of {subset['train_windows_city']} training windows")
     seed_everything(args.seed)
     dataset, (train_loader, val_loader, test_loader), dims = get_dataset_and_loaders(
-        cfg, batch_size=args.batch_size, num_workers=args.num_workers,
+        cfg, batch_size=args.batch_size, batch_size_test=args.batch_size_test, num_workers=args.num_workers,
         freq=str(cfg.benchmark.freq) if g.get("clock") == "true" else None, subset=subset)
     if args.smoke_batches:
         import itertools
