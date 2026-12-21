@@ -1,0 +1,32 @@
+{"arch_id": "ists_112121", "genotype": {"space": "ists_v1", "cells": ["STT", "STT", "TTS", "STT", "TTS", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_120221", "genotype": {"space": "ists_v1", "cells": ["STT", "TTS", "STP", "TTS", "TTS", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_001112", "genotype": {"space": "ists_v1", "cells": ["STP", "STP", "STT", "STT", "STT", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_100211", "genotype": {"space": "ists_v1", "cells": ["STT", "STP", "STP", "TTS", "STT", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_201101", "genotype": {"space": "ists_v1", "cells": ["TTS", "STP", "STT", "STT", "STP", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_200102", "genotype": {"space": "ists_v1", "cells": ["TTS", "STP", "STP", "STT", "STP", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_120100", "genotype": {"space": "ists_v1", "cells": ["STT", "TTS", "STP", "STT", "STP", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_102111", "genotype": {"space": "ists_v1", "cells": ["STT", "STP", "TTS", "STT", "STT", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_200002", "genotype": {"space": "ists_v1", "cells": ["TTS", "STP", "STP", "STP", "STP", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_111120", "genotype": {"space": "ists_v1", "cells": ["STT", "STT", "STT", "STT", "TTS", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_211010", "genotype": {"space": "ists_v1", "cells": ["TTS", "STT", "STT", "STP", "STT", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_022021", "genotype": {"space": "ists_v1", "cells": ["STP", "TTS", "TTS", "STP", "TTS", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_201010", "genotype": {"space": "ists_v1", "cells": ["TTS", "STP", "STT", "STP", "STT", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_012021", "genotype": {"space": "ists_v1", "cells": ["STP", "STT", "TTS", "STP", "TTS", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_101200", "genotype": {"space": "ists_v1", "cells": ["STT", "STP", "STT", "TTS", "STP", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_012022", "genotype": {"space": "ists_v1", "cells": ["STP", "STT", "TTS", "STP", "TTS", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_010121", "genotype": {"space": "ists_v1", "cells": ["STP", "STT", "STP", "STT", "TTS", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_212110", "genotype": {"space": "ists_v1", "cells": ["TTS", "STT", "TTS", "STT", "STT", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_100111", "genotype": {"space": "ists_v1", "cells": ["STT", "STP", "STP", "STT", "STT", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_202012", "genotype": {"space": "ists_v1", "cells": ["TTS", "STP", "TTS", "STP", "STT", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_222202", "genotype": {"space": "ists_v1", "cells": ["TTS", "TTS", "TTS", "TTS", "STP", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_211211", "genotype": {"space": "ists_v1", "cells": ["TTS", "STT", "STT", "TTS", "STT", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_012120", "genotype": {"space": "ists_v1", "cells": ["STP", "STT", "TTS", "STT", "TTS", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_102202", "genotype": {"space": "ists_v1", "cells": ["STT", "STP", "TTS", "TTS", "STP", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_010202", "genotype": {"space": "ists_v1", "cells": ["STP", "STT", "STP", "TTS", "STP", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_002210", "genotype": {"space": "ists_v1", "cells": ["STP", "STP", "TTS", "TTS", "STT", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_221221", "genotype": {"space": "ists_v1", "cells": ["TTS", "TTS", "STT", "TTS", "TTS", "STT"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_110112", "genotype": {"space": "ists_v1", "cells": ["STT", "STT", "STP", "STT", "STT", "TTS"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_122220", "genotype": {"space": "ists_v1", "cells": ["STT", "TTS", "TTS", "TTS", "TTS", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "ists_210020", "genotype": {"space": "ists_v1", "cells": ["TTS", "STT", "STP", "STP", "TTS", "STP"], "clock": "true", "head": "mae", "graph": {"order": 2}}}
+{"arch_id": "stid_trueclock", "genotype": {"hand_model": "stid", "clock": "true", "head": "mae", "graph": null, "space": "hand_v1"}}
+{"arch_id": "staeformer_trueclock", "genotype": {"hand_model": "staeformer", "clock": "true", "head": "mae", "graph": null, "space": "hand_v1"}}
