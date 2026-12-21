@@ -61,9 +61,10 @@ def table(root, city):
             lines.append(f"| {e['arch_id']} | {e['metric']:.4f} | " + " | ".join(cells) + " |")
         if all(len(g) == len(SEEDS) for g in groups.values()) and len(groups) == 5:
             sigma = pooled(list(groups.values()))
-            part1 = "passes" if median - best > 2 * sigma else "fails"
+            if state.get("phase") == "completed":
+                part1 = "passes" if median - best > 2 * sigma else "fails"
             lines += ["", f"σ_proxy = {sigma:.4f}.  Median minus lowest = {median - best:.4f} = {(median - best) / sigma:.1f} σ_proxy.  "
-                          f"**Part 1 {part1}** (the line is 2 σ_proxy)."]
+                      + (f"**Part 1 {part1}** (the line is 2 σ_proxy)." if part1 != "pending" else "The run is not complete, so part 1 is not read.")]
         else:
             todo.append("FRACTION=0.3 MODELS=\"" + " ".join(first) + "\"")
     else:
