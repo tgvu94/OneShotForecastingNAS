@@ -66,11 +66,48 @@ def embed(root: Root) -> bool:
     return True
 
 
+def futility(root: Root, runs: dict, space: list[str], hand: list[str]) -> bool:
+    def mean(a, key):
+        return statistics.mean(runs[a, s][key] for s in SEEDS)
+
+    sigma = statistics.mean(statistics.variance(runs[a, s]["test_mae"] for s in SEEDS) for a in space[:5]) ** 0.5
+    bar = min(hand, key=lambda a: mean(a, "val_mae"))
+    ranked = sorted(space, key=lambda a: runs[a, 0]["test_mae"])
+    gap = runs[ranked[0], 0]["test_mae"] - mean(bar, "test_mae")
+    stop = gap > 3 * sigma
+    across = statistics.stdev(runs[a, 0]["test_mae"] for a in space)
+    lines = [f"# Line H at {root.label}: {'FAIL at the stop for futility' if stop else 'not read, the second stage is needed'}", "",
+             f"Root `{root.dir}`: seed 0 for {len(space)} architectures of the ISTS search space; seeds 0 to 2 for the first 5 of them and for "
+             f"{len(hand)} hand designs. MAE in the unit of the normalised data. sigma_seed is the pooled standard deviation of the test MAE "
+             "over the 3 seeds of the first 5 architectures. The stop: the lowest test MAE of seed 0 among the architectures is above the mean "
+             "test MAE of the better hand design by more than 3 sigma_seed.", "",
+             f"- sigma_seed = {sigma:.5f}",
+             f"- lowest test MAE of seed 0: `{ranked[0]}`, {runs[ranked[0], 0]['test_mae']:.5f}",
+             f"- better hand design `{bar}`: {mean(bar, 'test_mae'):.5f} (3 seeds)",
+             f"- gap {gap:.5f} against 3 sigma_seed = {3 * sigma:.5f}: {'stop' if stop else 'no stop'}",
+             f"- test MAE of seed 0 over the architectures: lowest {runs[ranked[0], 0]['test_mae']:.5f}, median "
+             f"{statistics.median(runs[a, 0]['test_mae'] for a in space):.5f}, highest {runs[ranked[-1], 0]['test_mae']:.5f}, "
+             f"standard deviation {across:.5f}", "",
+             "| Rank at seed 0 (test) | Record | val seed 0 | test seed 0 | seconds | params |", "|---|---|---|---|---|---|"]
+    for i, a in enumerate(ranked + sorted(hand, key=lambda a: mean(a, "val_mae"))):
+        lines.append(f"| {i + 1 if a in space else 'hand'} | `{a}` | {runs[a, 0]['val_mae']:.5f} | {runs[a, 0]['test_mae']:.5f} "
+                     f"| {runs[a, 0]['train_seconds']:.0f} | {runs[a, 0]['params']} |")
+    save(root, "HEADROOM", lines, {"line_h": False if stop else None, "stop_for_futility": stop, "sigma_seed": sigma, "lowest": ranked[0],
+                                   "bar": bar, "gap": gap, "sd_across_architectures_seed0": across,
+                                   "records": {a: {"val": [runs[a, s]["val_mae"] for s in SEEDS if (a, s) in runs],
+                                                   "test": [runs[a, s]["test_mae"] for s in SEEDS if (a, s) in runs],
+                                                   "seconds": [runs[a, s]["train_seconds"] for s in SEEDS if (a, s) in runs]} for a in space + hand}}, runs)
+    return not stop
+
+
 def headroom(root: Root) -> bool:
     runs, archs = done_runs(root), load_archs(root.archs_jsonl)
-    need(runs, archs, SEEDS)
     space = [r["arch_id"] for r in archs if r["genotype"].get("space") == "ists_v1"]
     hand = [r["arch_id"] for r in archs if r["genotype"].get("hand_model")]
+    need(runs, archs, (0,))
+    need(runs, [r for r in archs if r["arch_id"] in hand + space[:5]], SEEDS)
+    if any((a, s) not in runs for a in space for s in SEEDS):
+        return futility(root, runs, space, hand)
 
     def mean(a, key, seeds=SEEDS):
         return statistics.mean(runs[a, s][key] for s in seeds)
