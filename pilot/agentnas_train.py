@@ -6,7 +6,8 @@
 The training uses the train part, keeps the weights of the lowest validation error and tests them once.  The pipeline of
 AgentNAS reports its test error after a training on the train and validation parts with the last weights, so its numbers
 and those of a hand design do not compare without this runner.  A model is a hand design of BasicTS (the architecture
-and the recipe of its config at $NAS_ROOT/BasicTS) or an architecture of an AgentNAS run (model.py and config.json).
+and the recipe of its config at $NAS_ROOT/BasicTS) or an architecture of an AgentNAS run (model.py and config.json);
+`chosen` is the architecture with the lowest validation error among the full trainings of the run.
 """
 import argparse
 import importlib.util
@@ -82,6 +83,12 @@ def main():
     parser.add_argument("--fraction", type=float, default=1.0)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
+    if args.model == "chosen":
+        from pilot.agentnas_headroom import run_of
+
+        args.model = run_of(Path(args.run).parent)[-1]
+        if args.model is None:
+            sys.exit("failed: the run did not choose an architecture yet")
 
     out = Path(args.out) / f"{args.model}_f{args.fraction:g}_s{args.seed}"
     if (out / "result.json").exists():

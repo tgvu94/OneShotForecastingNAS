@@ -40,10 +40,19 @@ def refinement(root):
     return {}
 
 
-def table(root, city):
+def run_of(root):
     state = refinement(root)
     evaluations = [e for e in state.get("planner_state", {}).get("evaluations", []) if e["status"] == "success"]
     trained = state.get("val_final_results", [])
+    finals = [r for r in trained if r["status"] == "success"]
+    top = [e["arch_id"] for e in sorted(evaluations, key=lambda e: e["metric"])[:FINALS]]
+    complete = bool(finals) and {r["arch_id"] for r in trained} >= set(top)
+    chosen = min(finals, key=lambda r: r["val_final_metric"])["arch_id"] if complete else None
+    return state, evaluations, trained, finals, chosen
+
+
+def table(root, city):
+    state, evaluations, trained, finals, chosen = run_of(root)
     lines = [f"# Line H for AgentNAS under `{root}`", "",
              "MAE in the unit of the task, lower is better.  A seed spread is a pooled standard deviation over seeds "
              + ", ".join(map(str, SEEDS)) + ".", ""]
@@ -74,10 +83,6 @@ def table(root, city):
 
     lines += ["", "## Part 2: the chosen architecture against the hand designs", ""]
     part2 = "pending"
-    finals = [r for r in trained if r["status"] == "success"]
-    top = [e["arch_id"] for e in sorted(evaluations, key=lambda e: e["metric"])[:FINALS]]
-    complete = bool(finals) and {r["arch_id"] for r in trained} >= set(top)
-    chosen = min(finals, key=lambda r: r["val_final_metric"])["arch_id"] if complete else None
     rows = {m: seeds_of(root, m, 1, "test") for m in (["stid", "staeformer"] + ([chosen] if chosen else []))}
     published = PUBLISHED.get(city, {})
     lines += ["| Model | " + " | ".join(f"Seed {s}" for s in SEEDS) + " | Mean test MAE | Published | Difference |", "|---|---|---|---|---|---|---|"]

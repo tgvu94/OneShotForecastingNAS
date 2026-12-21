@@ -156,8 +156,7 @@
 #                                                          weights and the BasicTS venv
 #   pilot/submit.sh fmcontext                            -> Chronos-2 with a borrowed context at the sensors that were added to a network (pilot/fmcontext.sbatch,
 #                                                          Survey/experiments/fmcontext-plan.md): one job named fmctx (JOB_NAME overrides), 8 h (TIME overrides);
-#                                                          PERIODS, PORTIONS, CELLS, STRIDE, CHECK select the work; READ=mix runs that reader instead;
-#                                                          needs the chronos venv and the weights; ROOT and DATASET are unused
+#                                                          PERIODS, PORTIONS, CELLS, STRIDE, CHECK select the work; needs the chronos venv and the weights; ROOT and DATASET are unused
 # Cluster: the resource flags come from $CC_CLUSTER.  Default (Nibi, Fir, Rorqual): one 3g.40gb slice of an H100, 8 CPUs, 32 GB,
 #   account def-rwpazzi_gpu.  trillium: one whole H100 (no slices there; 24 cores and the memory share come with the card),
 #   account def-rwpazzi; Trillium refuses --cpus-per-task, --mem and the slice string.  Submit there from the GPU login node, with
@@ -220,7 +219,7 @@ case "$mode" in
   opencity) name=${JOB_NAME:-oc_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/opencity_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/opencity.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, SIZES, FORMS, RANDOM_FORMS, SEEDS, SHARE, DAYS, INIT, MAX_EPOCHS, BATCH_SIZE, OUT_SUB, EXPERIMENT: ALL carries them
   agentnas) name=${JOB_NAME:-an_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/agentnas_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/agentnas.sbatch
-           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STEP, PHASE, BUDGET, PROPOSALS, LLM_MODEL, SEED, TASK_FILE, DATA_ROOT, CONFIG, EXTRA, MAX_DOLLARS, MODELS, SEEDS, FRACTION: ALL carries them
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STEP, PHASE, BUDGET, NO_TEST_FINAL, PROPOSALS, LLM_MODEL, SEED, TASK_FILE, DATA_ROOT, CONFIG, EXTRA, MAX_DOLLARS, MODELS, SEEDS, FRACTION: ALL carries them
   tsnn)    name=${JOB_NAME:-tsnn_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnn_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL: ALL carries them
   weightmerge) name=${JOB_NAME:-weightmerge}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightmerge_%j.log"); script=pilot/weightmerge.sbatch
@@ -313,7 +312,7 @@ elif [ "$mode" = fmresid ]; then
 elif [ "$mode" = fmcontext ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
-  if [ -z "${CELLS:-}" ] && [ -z "${READ:-}" ]; then echo "refusing: CELLS is empty"; exit 1; fi
+  if [ -z "${CELLS:-}" ]; then echo "refusing: CELLS is empty"; exit 1; fi
 elif [ "$mode" = seriesgroup ]; then
   if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
   if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi

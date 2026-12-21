@@ -11,12 +11,14 @@
 #                phase     agentnas run --phase $PHASE (default 1) with --budget $BUDGET; the planner proposes $PROPOSALS
 #                          architectures in one turn (default 1; the upstream --n-gpu), and the job trains them one after the other
 #                full      scripts/run_production.py: the four phases
-#                train     pilot/agentnas_train.py for every model of $MODELS (stid, staeformer, or arch_<n> of the run) and every
+#                train     pilot/agentnas_train.py for every model of $MODELS (stid, staeformer, arch_<n> of the run, or chosen) and every
 #                          seed of $SEEDS (default "0 1 2") with $FRACTION of the epochs (default 1): no LLM call
 #   TASK_FILE    a file that registers a custom task (toy_task: the upstream example by default)
 #   DATA_ROOT    the data root of the task (default $ROOT/data);  the run folder is $ROOT/run
 #   LLM_MODEL (default claude-sonnet-4-6), SEED, CONFIG (a YAML of the upstream format), EXTRA (more flags of the upstream command)
 #   MAX_DOLLARS  the cap on the LLM cost of this job: the LLM calls stop above it
+#   BUDGET=done  closes the loop of the LLM refinement at the count of evaluations that the run folder holds
+#   NO_TEST_FINAL=1  the LLM refinement does not run its trainings on the train and validation parts
 # pilot/agentnas_setup.sh makes the upstream tree and its venv.  The key file is $AGENTNAS_KEY (default ~/.anthropic.env).
 source "$SLURM_SUBMIT_DIR/pilot/env.sh"
 deactivate 2>/dev/null || true
@@ -30,7 +32,7 @@ nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
 box=(bwrap --ro-bind / / --dev-bind /dev /dev --bind "$SLURM_TMPDIR" /tmp --tmpfs "$HOME" --ro-bind "$AV" "$AV" --bind "$R" "$R"
      --unshare-pid --proc /proc --die-with-parent --chdir "$REPO" --setenv TMPDIR /tmp
      --setenv PYTHONPATH "${PYTHONPATH//$PWD/$REPO}" --setenv PATH "$AV/bin:$PATH" --setenv AGENTNAS_MAX_DOLLARS "$MAX_DOLLARS"
-     --setenv AGENTNAS_MAX_PARALLEL_TRAINING 1 --setenv NAS_ROOT "$(readlink -f "$NAS_ROOT")" --ro-bind "$DATA" "$DATA")
+     --setenv AGENTNAS_MAX_PARALLEL_TRAINING 1 --setenv AGENTNAS_NO_TEST_FINAL "${NO_TEST_FINAL:-}" --setenv NAS_ROOT "$(readlink -f "$NAS_ROOT")" --ro-bind "$DATA" "$DATA")
 llm() { AGENTNAS_KEY_FD=3 "${box[@]}" "$AV/bin/python" -u -m pilot.agentnas_run "$@" 3< "$KEY"; }
 train() {
   local m seed bad=0
@@ -40,6 +42,7 @@ train() {
   done; done
   return $bad
 }
+[ "${BUDGET:-}" = done ] && BUDGET=$("$AV/bin/python" -c 'import glob, json, sys; print(json.load(open(sorted(glob.glob(sys.argv[1] + "/run/*/state.json"))[0]))["planner_state"]["budget_used"])' "$R")
 t0=$(date +%s); failed=0
 for s in ${STEP:-check}; do
   echo "step $s $(date -Is)"

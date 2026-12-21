@@ -5,9 +5,12 @@
     python -m pilot.agentnas_run full <path of scripts/run_production.py> <its arguments>
 
 The API key is the line ANTHROPIC_API_KEY=... of the file at descriptor $AGENTNAS_KEY_FD.  The LLM calls stop when
-the calls of this process cost more than $AGENTNAS_MAX_DOLLARS.
+the calls of this process cost more than $AGENTNAS_MAX_DOLLARS.  With $AGENTNAS_NO_TEST_FINAL, no step
+runs its trainings on the train and validation parts: no decision of the pipeline uses them.
 """
+import importlib
 import os
+import pkgutil
 import runpy
 import socket
 import sys
@@ -70,6 +73,21 @@ def main():
         return response
 
     LLMClient.chat = capped_chat
+    if os.environ.get("AGENTNAS_NO_TEST_FINAL"):
+        import agentnas.phases
+
+        def train_part_only(train):
+            def run(*a, **k):
+                if k["mode"] == "final":
+                    return {"metric": float("inf"), "status": "skipped", "params": 0, "flops": 0, "peak_vram_mb": 0,
+                            "wall_time_s": 0, "epochs_completed": 0, "error_message": "outside the budget of the plan"}
+                return train(*a, **k)
+            return run
+
+        for info in pkgutil.iter_modules(agentnas.phases.__path__):
+            module = importlib.import_module(f"agentnas.phases.{info.name}")
+            if "_run_training_subprocess" in vars(module):
+                module._run_training_subprocess = train_part_only(module._run_training_subprocess)
     try:
         if kind == "cli":
             from agentnas.cli import main as cli
