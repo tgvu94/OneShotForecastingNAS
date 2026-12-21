@@ -4,7 +4,7 @@
 
 It reads the logs of the upstream tree under <root>/run and writes <root>/COST.md.  PRICE is in dollars for one
 million tokens (input, output), from the price list of the provider.  The GPU-seconds are those that the upstream
-harness measures: the time on the GPU, with no data load and no start of the process.
+harness measures: the time on the GPU, with no data load and no start of the process.  The time of a job is in its log.
 """
 import json
 import sys
@@ -29,7 +29,7 @@ def step_of(folder):
 
 
 def read(root):
-    run, llm, trainings, models = Path(root) / "run", {}, {}, set()
+    run, llm, trainings, models, rejected = Path(root) / "run", {}, {}, set(), 0
     for log in sorted(run.rglob("llm_logs/*.json")):
         d = json.loads(log.read_text())
         row = llm.setdefault((step_of(log.parent.parent), d["agent"]), [0, 0, 0, 0.0])
@@ -38,17 +38,19 @@ def read(root):
         row[2] += d["output_tokens"]
         row[3] += dollars(d["model"], d["input_tokens"], d["output_tokens"])
         models.add(d["model"])
+    for result in sorted(run.glob("*/*/*/results.json")):
+        d = json.loads(result.read_text())
+        kind = {"models": "proxy"}.get(result.parent.parent.name, result.parent.parent.name)
+        row = trainings.setdefault((step_of(result.parents[2]), kind, d["status"]), [0, 0.0])
+        row[0] += 1
+        row[1] += float(d.get("wall_time_s") or 0.0)
     for log in sorted(run.rglob("evaluations.jsonl")):
-        for line in log.read_text().splitlines():
-            d = json.loads(line)
-            row = trainings.setdefault((step_of(log.parent), d.get("mode", "proxy"), d["status"]), [0, 0.0])
-            row[0] += 1
-            row[1] += float(d.get("wall_time_s") or 0.0)
-    return llm, trainings, sorted(models)
+        rejected += sum(json.loads(line)["status"] == "rejected" for line in log.read_text().splitlines())
+    return llm, trainings, sorted(models), rejected
 
 
 def table(root):
-    llm, trainings, models = read(root)
+    llm, trainings, models, rejected = read(root)
     lines = [f"# Cost of the AgentNAS run under `{root}`", "",
              "Prices in dollars for one million tokens (input, output): "
              + ", ".join(f"`{m}` {PRICE[m]}" for m in models) + ".", "",
@@ -62,6 +64,7 @@ def table(root):
         lines.append(f"| {step} | {kind} | {status} | {count} | {seconds:.0f} | {seconds / 3600:.2f} |")
     seconds = sum(r[1] for r in trainings.values())
     lines.append(f"| all | all | all | {sum(r[0] for r in trainings.values())} | {seconds:.0f} | {seconds / 3600:.2f} |")
+    lines += ["", f"Proposals with no valid code after the retries of the code writer: {rejected}."]
     return "\n".join(lines) + "\n"
 
 
