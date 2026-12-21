@@ -414,15 +414,19 @@ def mix(opt):
     """The arm `mix`: the forecasts of the donors (cell `weekold`) with the donors, the scales and the weights of `fit`."""
     from pilot.fmcontext import CONTEXT, borrowed, period
     torch.set_num_threads(opt.threads)
+    device = torch.device(opt.device)
     show = lambda r: '%s (%s)' % (fmt(r['mean']), fmt(r['lower']))
     result = dict(stride=opt.stride, portions={})
     for portion, hs in (('test', (16, 64, 256)), ('val', (64,))):
         for name in opt.periods:
-            P = period(name, 'cpu')
+            P = period(name, device)
             index, truth, ours, runs = load(name, portion, opt.stride)
             assert np.array_equal(index, np.arange(len(index)) * opt.stride)
             d, y = name.split(':')
             old = np.load(REPO / 'results' / 'fmcontext' / ('%s_%s' % (d, y)) / ('%s_s%d' % (portion, opt.stride)) / 'weekold.npy').astype(np.float64)
+            pick = slice(None, None, opt.every)
+            index, truth, old = index[pick], truth[pick], old[pick]
+            ours, runs = {k: v[pick] for k, v in ours.items()}, [{k: v[pick] for k, v in r.items()} for r in runs]
             day = np.minimum(index // DAY, index.max() // DAY - 1)
             same = [sums(r['same'], truth) for r in runs]
             base = statistics.mean(mae(s) for s in same)
@@ -436,8 +440,8 @@ def mix(opt):
                     e = P.end(portion, int(i))
                     own = P.series[e - c:e][:, P.U]
                     donors, factor, weights = borrowed(P, own, P.series[e - CONTEXT:e][:, P.K], 'fit', None)
-                    total = weights.sum(1).numpy()
-                    f[n] = np.einsum('ud,udk->uk', (weights * factor).numpy(), old[n][donors.numpy()]) / np.where(total > 0, total, 1.)[:, None]
+                    total = weights.sum(1).cpu().numpy()
+                    f[n] = np.einsum('ud,udk->uk', (weights * factor).cpu().numpy(), old[n][donors.cpu().numpy()]) / np.where(total > 0, total, 1.)[:, None]
                     empty = total <= 0
                     f[n, empty] = ours[key][n, empty]
                     none, blind = none + int(empty.sum()), blind + int((torch.isfinite(own).sum(0) < 3).sum())
@@ -481,8 +485,9 @@ def mix(opt):
     result['verdict'] = dict(context_better=win, mix_better=loss, text=verdict)
     lines += ['## Line X', '', 'M(64) is better than `mix` at 64 windows at %d of %d periods; `mix` is better than M(64) at %d. **%s.**' % (win, len(R), loss, verdict)]
     out = REPO / 'results' / 'fmcontext' / 'compare'
-    (out / 'mix_lines.md').write_text('\n'.join(lines) + '\n')
-    (out / 'mix_lines.json').write_text(json.dumps(result, indent=1, default=float) + '\n')
+    name = 'mix_lines' if opt.every == 1 else 'mix_check_every%d' % opt.every
+    (out / (name + '.md')).write_text('\n'.join(lines) + '\n')
+    (out / (name + '.json')).write_text(json.dumps(result, indent=1, default=float) + '\n')
     print('\n'.join(lines))
 
 
@@ -541,6 +546,8 @@ def main():
     p.add_argument('--stride', type=int, default=8)
     p.add_argument('--periods', nargs='+', default=PERIODS)
     p.add_argument('--threads', type=int, default=8)
+    p.add_argument('--device', default='cpu')
+    p.add_argument('--every', type=int, default=1, help='a bounded check only: one stored window of k')
     p = sub.add_parser('repeat')
     p.add_argument('--periods', nargs='+', default=PERIODS)
     p = sub.add_parser('whole')
