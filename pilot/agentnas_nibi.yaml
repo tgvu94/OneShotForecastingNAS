@@ -1,0 +1,34 @@
+# The published settings of AgentNAS (configs/production.yaml of the upstream tree) for a job of 8 h on one GPU
+# (Survey/experiments/llmsearch-plan.md).  PROPOSALS=8 of pilot/agentnas.sbatch gives the
+# published 8 proposals for one planner turn.
+seed: 42
+
+llm:
+  model: claude-sonnet-4-6
+  temperature: 0.7
+  max_tokens: 64000
+
+budget:
+  max_evaluations: 160
+  patience: 64
+  nas_patience: 64
+  max_executor_retries: 10
+  max_explorer_steps: 30
+  max_cfg_retries: 10
+  cfg_validation_samples: 50
+  max_slots: 20
+  max_alternatives_per_slot: 8
+
+gpu:
+  proxy_time_limit_s: 3600
+  final_time_limit_s: 12000   # in place of 24 h: a full training of a recipe whose 30 % holds the proxy limit
+  max_vram_mb: 11264
+  proxy_epoch_fraction: 0.3
+
+evolution:
+  population_size: 16
+  max_generations: 10
+  tournament_size: 5
+  structural_mutation_prob: 0.5
+  diversity_threshold: 5
+  high_structural_prob: 0.8

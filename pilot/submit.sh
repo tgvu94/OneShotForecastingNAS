@@ -57,7 +57,8 @@
 #   STEP="check toy validate phase" BUDGET=6 MAX_DOLLARS=4 pilot/submit.sh agentnas ROOT TASK -> AgentNAS with its released code inside a
 #                                                          sandbox (pilot/agentnas.sbatch, Survey/experiments/llmsearch-plan.md): one job named
 #                                                          an_<TASK> (JOB_NAME overrides), 3 h (TIME overrides); STEP is a space list; MAX_DOLLARS
-#                                                          caps the LLM cost of the job; needs pilot/agentnas_setup.sh and the key file
+#                                                          caps the LLM cost of the job; needs pilot/agentnas_setup.sh and the key file;
+#                                                          STEP=train trains $MODELS with $SEEDS and no LLM call (pilot/agentnas_train.py)
 #   pilot/submit.sh tsnn [ROOT] DATASET                 -> TSNN with its released layers (pilot/tsnn.sbatch): one job named
 #                                                          tsnn_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); DATASET is a folder
 #                                                          name of BasicTS/datasets; DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL select the runs; ROOT is unused
@@ -218,7 +219,7 @@ case "$mode" in
   opencity) name=${JOB_NAME:-oc_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/opencity_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/opencity.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, SIZES, FORMS, RANDOM_FORMS, SEEDS, SHARE, DAYS, INIT, MAX_EPOCHS, BATCH_SIZE, OUT_SUB, EXPERIMENT: ALL carries them
   agentnas) name=${JOB_NAME:-an_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/agentnas_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/agentnas.sbatch
-           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STEP, PHASE, BUDGET, LLM_MODEL, SEED, TASK_FILE, DATA_ROOT, CONFIG, EXTRA, MAX_DOLLARS: ALL carries them
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STEP, PHASE, BUDGET, PROPOSALS, LLM_MODEL, SEED, TASK_FILE, DATA_ROOT, CONFIG, EXTRA, MAX_DOLLARS, MODELS, SEEDS, FRACTION: ALL carries them
   tsnn)    name=${JOB_NAME:-tsnn_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnn_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL: ALL carries them
   weightmerge) name=${JOB_NAME:-weightmerge}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightmerge_%j.log"); script=pilot/weightmerge.sbatch
