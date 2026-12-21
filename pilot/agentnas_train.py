@@ -80,7 +80,6 @@ def main():
     parser.add_argument("--data-root", required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--fraction", type=float, default=1.0)
-    parser.add_argument("--time-limit", type=float, default=10800)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
 
@@ -113,7 +112,7 @@ def main():
     harness._build_scheduler = with_multistep(harness._build_scheduler)
     device = torch.device("cuda:0")
     result = harness.train_search(model=model, config=TrainingConfig.from_dict(recipe), benchmark=benchmark, device=device,
-                                  time_limit_s=args.time_limit, save_dir=out, proxy_epoch_fraction=args.fraction)
+                                  time_limit_s=3600 if args.fraction < 1 else 12000, save_dir=out, proxy_epoch_fraction=args.fraction)
     record = {"model": args.model, "seed": args.seed, "fraction": args.fraction, "status": result.status,
               "error": result.error_message, "valid": result.metric, "best_epoch": result.best_epoch,
               "epochs": result.epochs_completed, "gpu_seconds": result.wall_time_s, "params": result.params,
