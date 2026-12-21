@@ -54,6 +54,10 @@
 #   pilot/submit.sh infobatch [ROOT] DATASET            -> InfoBatch: its CIFAR-100 example, or its sampler at LargeST SD (pilot/infobatch.sbatch):
 #                                                          DATASET is cifar100 or sd; one job named ib_<DATASET> (JOB_NAME overrides),
 #                                                          8 h (TIME overrides); RUNS lists the runs, ";" between them; ROOT is unused
+#   STEP="check toy validate phase" BUDGET=6 MAX_DOLLARS=4 pilot/submit.sh agentnas ROOT TASK -> AgentNAS with its released code inside a
+#                                                          sandbox (pilot/agentnas.sbatch, Survey/experiments/llmsearch-plan.md): one job named
+#                                                          an_<TASK> (JOB_NAME overrides), 3 h (TIME overrides); STEP is a space list; MAX_DOLLARS
+#                                                          caps the LLM cost of the job; needs pilot/agentnas_setup.sh and the key file
 #   pilot/submit.sh tsnn [ROOT] DATASET                 -> TSNN with its released layers (pilot/tsnn.sbatch): one job named
 #                                                          tsnn_<DATASET> (JOB_NAME overrides), 3 h (TIME overrides); DATASET is a folder
 #                                                          name of BasicTS/datasets; DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL select the runs; ROOT is unused
@@ -213,6 +217,8 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, FORMS, RANDOM_FORMS, SEEDS, SHARE, INIT, MAX_EPOCHS, OUT_SUB: ALL carries them
   opencity) name=${JOB_NAME:-oc_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/opencity_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/opencity.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, SIZES, FORMS, RANDOM_FORMS, SEEDS, SHARE, DAYS, INIT, MAX_EPOCHS, BATCH_SIZE, OUT_SUB, EXPERIMENT: ALL carries them
+  agentnas) name=${JOB_NAME:-an_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/agentnas_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/agentnas.sbatch
+           common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # STEP, PHASE, BUDGET, LLM_MODEL, SEED, TASK_FILE, DATA_ROOT, CONFIG, EXTRA, MAX_DOLLARS: ALL carries them
   tsnn)    name=${JOB_NAME:-tsnn_$DATASET}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} --output="$NAS_ROOT/logs/tsnn_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/tsnn.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET" ;;   # DATASETS, PARTS, LAYERS, GAMMA, BETA, TOL: ALL carries them
   weightmerge) name=${JOB_NAME:-weightmerge}; extra=(--time=${TIME:-03:00:00} ${MEM:+--mem=$MEM} ${EXCLUDE:+--exclude=$EXCLUDE} --output="$NAS_ROOT/logs/weightmerge_%j.log"); script=pilot/weightmerge.sbatch
@@ -279,7 +285,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,CITY=$DATASET" ;;   # STEP, ARM, SEED, BRACKETS, SECONDS_CAP, PRIOR, RUNS, SEEDS, STOP_AFTER: ALL carries them
   distilts) name=${JOB_NAME:-distilts}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/distilts_${JOB_NAME:-etth1}_%j.log"); script=pilot/distilts.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT" ;;   # SETTINGS, ALPHAS, SEEDS, LIMIT_EPOCHS are space lists or values: ALL carries them
-  *) echo "unknown mode $mode (ctxwriter | learnedborrow | fmyearly | crossdistill | citytraffic | fmshort | fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
+  *) echo "unknown mode $mode (agentnas | ctxwriter | learnedborrow | fmyearly | crossdistill | citytraffic | fmshort | fmtune | fmcross | fmcontext | fmlong | fmflow | flexstbudget | fmprior | fmresid | stkopt | newsensorbar | sgneural | localfit | localembed | seriesgroup | flexst | fmbudgetsel | fmbudget | fmneural | weightmerge | weightjoint | weightrule | weightbudget | patchstg | largecost | largestid | distilts | fmteacher | fmstudent | tsnn | tsnnforms | infobatch | sgp | evost | autoctspp | compactst | opencity | calibours | calibparts | train | trainone | spatial | proxies | basicts | ablation | gwnetablation | linear | sgtrain | chronos)"; exit 1 ;;
 esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
@@ -425,6 +431,11 @@ elif [ "$mode" = infobatch ]; then
 elif [ "$mode" = sgp ]; then
   case "$DATASET" in metrla) f=METR-LA.h5 ;; pemsbay) f=PEMS-BAY.h5 ;; *) echo "refusing: sgp runs metrla or pemsbay"; exit 1 ;; esac
   if [ ! -s "$(dirname "$NAS_ROOT")/all_datasets/PEMS/$f" ]; then echo "refusing: $f is missing under all_datasets/PEMS (pilot/sgp_setup.sh)"; exit 1; fi
+elif [ "$mode" = agentnas ]; then
+  if [ ! -d "$NAS_ROOT/AgentNAS/src/agentnas" ] || [ ! -x "${AGENTNAS_VENV:-$HOME/agentnas-venv}/bin/agentnas" ]; then echo "refusing: the upstream tree or its venv is missing (pilot/agentnas_setup.sh)"; exit 1; fi
+  if [ "$(stat -c %a "${AGENTNAS_KEY:-$HOME/.anthropic.env}" 2>/dev/null)" != 600 ]; then echo "refusing: the key file is missing or its mode is not 600 (AGENTNAS_KEY, default ~/.anthropic.env)"; exit 1; fi
+  if [ -z "${MAX_DOLLARS:-}" ]; then echo "refusing: MAX_DOLLARS is empty (the cap on the LLM cost of the job)"; exit 1; fi
+  mkdir -p "$ROOT"
 elif [ "$mode" = tsnn ] || [ "$mode" = tsnnforms ]; then
   if [ ! -s "$NAS_ROOT/TSNN_release/layers.py" ]; then echo "refusing: the upstream tree is missing (pilot/tsnn_setup.sh)"; exit 1; fi
   for d in ${DATASETS:-$DATASET}; do if [ ! -s "$NAS_ROOT/BasicTS/datasets/$d/data.dat" ]; then echo "refusing: BasicTS/datasets/$d/data.dat is missing"; exit 1; fi; done
