@@ -12,6 +12,9 @@
 #                                                          from the stored files are computed) on ROOT and on $EXTRA_ROOTS: one 2 h job
 #   pilot/submit.sh basicts [ROOT] [DATASET] [HORIZON]   -> one timed BasicTS baseline run (MODEL=STID by default, CONFIG overrides the
 #                                                          config path) on $NAS_ROOT/BasicTS: one 2 h job; ROOT is unused
+#   pilot/submit.sh streetcities [ROOT] DATASET       -> the runs of one hand design under BasicTS at a dataset of streetcities (pilot/streetcities.sbatch): one 8 h job
+#                                                          named sc_<MODEL>_<DATASET> (JOB_NAME and TIME override); MODEL (STID | STAEformer | GWNet), SEEDS,
+#                                                          NAME and EPOCHS select the runs; ROOT is unused
 #   pilot/submit.sh sgtrain ROOT DATASET [HORIZON]       -> the neural stage of spatialgate (pilot/spatialgate_train.sbatch): the runs of
 #                                                          $ROOT/$RUNS (default runs_main.txt) as a job array of NSHARD tasks
 #                                                          (default 4), one GPU unit each, 8 h (TIME overrides); JOB_NAME names it
@@ -193,6 +196,7 @@ case "$mode" in
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,EXTRA_ROOTS=${EXTRA_ROOTS:-},MASK_ZEROS=${MASK_ZEROS:-0},LIMIT=${LIMIT:-}" ;;   # PROXIES is a comma list: ALL carries it; LIMIT=n scores the first n archs
   basicts) name=basicts; extra=(--time=02:00:00 --output="$NAS_ROOT/logs/basicts_${MODEL:-STID}_${tag}_%j.log");     script=pilot/basicts_stid.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,MODEL=${MODEL:-STID},CONFIG=${CONFIG:-}" ;;
+  streetcities) name=${JOB_NAME:-sc_${MODEL:-STID}_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/streetcities_${JOB_NAME:-${MODEL:-STID}_$DATASET}_%j.log"); script=pilot/streetcities.sbatch ;;   # MODEL, SEEDS, NAME and EPOCHS: ALL carries them
   gwnetablation) name=${JOB_NAME:-gwa_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/ablation_GWNet_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/basicts_gwnet_ablation.sbatch ;;   # VARIANTS and SEEDS are space lists: ALL carries them
   ablation) name=abl_$DATASET; extra=(--time=08:00:00 --output="$NAS_ROOT/logs/ablation_STID_${tag}_%j.log");   script=pilot/basicts_ablation.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,VARIANTS=${VARIANTS:-},SEEDS=${SEEDS:-}" ;;
