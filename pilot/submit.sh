@@ -295,6 +295,9 @@ esac
 if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation ] || [ "$mode" = calibparts ]; then
   if [ ! -d "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET" | sed "s/METRLA/METR-LA/;s/PEMSBAY/PEMS-BAY/")" ]; then echo "refusing: BasicTS dataset folder for $DATASET missing (run its scripts/data_preparation script)"; exit 1; fi
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing"; exit 1; fi
+elif [ "$mode" = streetcities ]; then
+  if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat is missing (pilot.streetcities_data)"; exit 1; fi
+  if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing (pilot/basicts_setup.sh)"; exit 1; fi
 elif [ "$mode" = sgneural ]; then
   if [ ! -s "$ROOT/train_dump/full/seed0/forecast_test.npy" ]; then echo "refusing: $ROOT/train_dump has no forecast dump of the full model"; exit 1; fi
 elif [ "$mode" = sgtrain ]; then
