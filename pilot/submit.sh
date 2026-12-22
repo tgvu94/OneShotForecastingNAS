@@ -15,6 +15,8 @@
 #   pilot/submit.sh streetcities [ROOT] DATASET       -> the runs of one hand design under BasicTS at a dataset of streetcities (pilot/streetcities.sbatch): one 8 h job
 #                                                          named sc_<MODEL>_<DATASET> (JOB_NAME and TIME override); MODEL (STID | STAEformer | GWNet), SEEDS,
 #                                                          NAME and EPOCHS select the runs; ROOT is unused
+#   pilot/submit.sh streetchronos ROOT DATASET         -> zero-shot Chronos-2 on the test windows of a dataset of streetcities (pilot/streetcities_chronos.sbatch): one job
+#                                                          named sc_chronos_<DATASET>, 3 h (TIME overrides); CONTEXTS, STRIDE and LIMIT select the run
 #   pilot/submit.sh sgtrain ROOT DATASET [HORIZON]       -> the neural stage of spatialgate (pilot/spatialgate_train.sbatch): the runs of
 #                                                          $ROOT/$RUNS (default runs_main.txt) as a job array of NSHARD tasks
 #                                                          (default 4), one GPU unit each, 8 h (TIME overrides); JOB_NAME names it
@@ -197,6 +199,7 @@ case "$mode" in
   basicts) name=basicts; extra=(--time=02:00:00 --output="$NAS_ROOT/logs/basicts_${MODEL:-STID}_${tag}_%j.log");     script=pilot/basicts_stid.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,MODEL=${MODEL:-STID},CONFIG=${CONFIG:-}" ;;
   streetcities) name=${JOB_NAME:-sc_${MODEL:-STID}_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/streetcities_${JOB_NAME:-${MODEL:-STID}_$DATASET}_%j.log"); script=pilot/streetcities.sbatch ;;   # MODEL, SEEDS, NAME and EPOCHS: ALL carries them
+  streetchronos) name=${JOB_NAME:-sc_chronos_$DATASET}; extra=(--time=${TIME:-03:00:00} --output="$NAS_ROOT/logs/streetcities_chronos_${DATASET}_%j.log"); script=pilot/streetcities_chronos.sbatch ;;   # CONTEXTS, STRIDE and LIMIT: ALL carries them
   gwnetablation) name=${JOB_NAME:-gwa_$DATASET}; extra=(--time=${TIME:-08:00:00} --output="$NAS_ROOT/logs/ablation_GWNet_${JOB_NAME:-$DATASET}_%j.log"); script=pilot/basicts_gwnet_ablation.sbatch ;;   # VARIANTS and SEEDS are space lists: ALL carries them
   ablation) name=abl_$DATASET; extra=(--time=08:00:00 --output="$NAS_ROOT/logs/ablation_STID_${tag}_%j.log");   script=pilot/basicts_ablation.sbatch
            common[-1]="--export=ALL,ROOT=$ROOT,DATASET=$DATASET,HORIZON=$HORIZON,VARIANTS=${VARIANTS:-},SEEDS=${SEEDS:-}" ;;
@@ -298,6 +301,11 @@ if [ "$mode" = basicts ] || [ "$mode" = ablation ] || [ "$mode" = gwnetablation 
 elif [ "$mode" = streetcities ]; then
   if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat is missing (pilot.streetcities_data)"; exit 1; fi
   if [ ! -x "$HOME/basicts-venv/bin/python" ]; then echo "refusing: ~/basicts-venv missing (pilot/basicts_setup.sh)"; exit 1; fi
+elif [ "$mode" = streetchronos ]; then
+  if [ ! -s "$NAS_ROOT/BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat" ]; then echo "refusing: BasicTS/datasets/$(tr a-z A-Z <<<"$DATASET")/data.dat is missing (pilot.streetcities_data)"; exit 1; fi
+  if [ ! -x "${CHRONOS_VENV:-$HOME/chronos-venv}/bin/python" ]; then echo "refusing: the chronos venv is missing"; exit 1; fi
+  if [ ! -d "${HF_HOME:-$(dirname "$NAS_ROOT")/hf}/hub/models--amazon--chronos-2" ]; then echo "refusing: the weights of amazon/chronos-2 are missing under hf/"; exit 1; fi
+  mkdir -p "$ROOT"
 elif [ "$mode" = sgneural ]; then
   if [ ! -s "$ROOT/train_dump/full/seed0/forecast_test.npy" ]; then echo "refusing: $ROOT/train_dump has no forecast dump of the full model"; exit 1; fi
 elif [ "$mode" = sgtrain ]; then
