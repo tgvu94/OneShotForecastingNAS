@@ -25,6 +25,12 @@ regular_settings = get_regular_settings(DATA_NAME)
 INPUT_LEN = regular_settings['INPUT_LEN']
 OUTPUT_LEN = regular_settings['OUTPUT_LEN']
 TRAIN_VAL_TEST_RATIO = regular_settings['TRAIN_VAL_TEST_RATIO']
+N_TEST = int(desc['shape'][0] * TRAIN_VAL_TEST_RATIO[2]) - INPUT_LEN - OUTPUT_LEN + 1
+# The save function of this BasicTS commit writes a last partial batch at a wrong offset, so the test batch divides the count of test windows
+# when a divisor from 16 to 64 exists; pilot/streetcities_bar.py reads the other case.
+TEST_BATCH = max(d for d in range(1, 65) if N_TEST % d == 0)
+if TEST_BATCH < 16:
+    TEST_BATCH = 64
 
 CLIP = {'max_norm': 5.0}
 if FOLDER == 'STID':
@@ -110,7 +116,7 @@ CFG.VAL.DATA.BATCH_SIZE = 64
 CFG.TEST = EasyDict()
 CFG.TEST.INTERVAL = 1
 CFG.TEST.DATA = EasyDict()
-CFG.TEST.DATA.BATCH_SIZE = 64
+CFG.TEST.DATA.BATCH_SIZE = TEST_BATCH
 
 CFG.EVAL = EasyDict()
 CFG.EVAL.HORIZONS = [3, 6, 12]
